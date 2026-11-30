@@ -6,6 +6,7 @@ namespace DaydayPDF.Printing;
 public static class PrintInbox
 {
     public static string UserKey => WindowsIdentity.GetCurrent().User!.Value;
+    public static string EditorPipeName => "DaydayPDF.Editor.v2.Commands." + UserKey;
     public static string PipeName => "DaydayPDF.Print." + UserKey;
     public static string PortName => @"\\.\pipe\" + PipeName;
     public static string Root => Path.Combine(Path.GetTempPath(), "DaydayPDF", "PrintedDocuments");

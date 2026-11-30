@@ -10,6 +10,28 @@ namespace DaydayPDF.PrintReceiver;
 
 internal static class ConversionChecks
 {
+    internal static async Task CheckEditorDelivery()
+    {
+        string name = "DaydayPDF-test-" + Guid.NewGuid().ToString("N");
+        const string file = @"C:\QA\도면 2 (가로).pdf";
+        if (receiver::DaydayPDF.PrintReceiver.Program.ForwardToOpenEditor(file, name))
+            throw new Exception("Absent editor accepted an open request");
+        using var server = new System.IO.Pipes.NamedPipeServerStream(name, System.IO.Pipes.PipeDirection.InOut, 1,
+            System.IO.Pipes.PipeTransmissionMode.Byte, System.IO.Pipes.PipeOptions.Asynchronous | System.IO.Pipes.PipeOptions.CurrentUserOnly);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var listen = server.WaitForConnectionAsync(stop.Token);
+        var send = Task.Run(() => receiver::DaydayPDF.PrintReceiver.Program.ForwardToOpenEditor(file, name));
+        await listen;
+        using var reader = new StreamReader(server, leaveOpen: true);
+        using var request = System.Text.Json.JsonDocument.Parse((await reader.ReadLineAsync(stop.Token))!);
+        if (request.RootElement.GetProperty("Action").GetString() != "open" ||
+            request.RootElement.GetProperty("Files")[0].GetString() != file) throw new Exception("Wrong document delivered");
+        using var writer = new StreamWriter(server, leaveOpen: true) { AutoFlush = true };
+        await writer.WriteLineAsync("0");
+        if (!await send.WaitAsync(stop.Token)) throw new Exception("Open request was not delivered");
+        Console.WriteLine("Existing-editor handoff and cold-start fallback passed.");
+    }
+
     internal static void Replay(string spool, string modeFile, string output)
     {
         if (File.Exists(output)) throw new IOException("Output already exists");
@@ -51,6 +73,16 @@ internal static class ConversionChecks
         byte[] marker = [25, 0, 0, 0, 12, 0, 0, 0, 255, 255, 255, 0];
         byte[] ordinary = Page(marker);
         if (!ReferenceEquals(ordinary, Prepare(ordinary))) throw new Exception("Ordinary EMF was rewritten");
+        foreach (byte type in new byte[] { 8, 91 })
+        {
+            var empty = new byte[32]; empty[0] = type; empty[4] = 32;
+            byte[] actual = Page(empty, marker, empty, marker, empty), expected = Page(marker, marker);
+            if (!Prepare(actual).AsSpan().SequenceEqual(expected)) throw new Exception("Empty polygon changed adjacent records or object handles");
+            var occupied = new byte[type == 91 ? 48 : 60]; occupied[0] = type; occupied[4] = (byte)occupied.Length;
+            occupied[24] = 1; occupied[28] = 3; occupied[32] = 3;
+            var polygon = Page(occupied);
+            if (!ReferenceEquals(polygon, Prepare(polygon))) throw new Exception("Nonempty polygon removed");
+        }
         byte[] drawing = Prepare(Page(Escape("GpPBeg1\r\n0 0 0 SC 5 setlinewidth 8 setmiterlimit NP 0 0 m 10 "),
             Escape("10 l stroke\r\nGSE\r\n")));
         List<int> types = [];

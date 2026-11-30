@@ -14,7 +14,6 @@ public partial class MainWindow
     private sealed record OutputTransfer(TabSession Session, CoreWebView2SharedBuffer Buffer,
         JsonElement Options, DateTime Created);
     private readonly Dictionary<string, OutputTransfer> _outputTransfers = new();
-    private sealed record PrintMediaRun(int First, int Last, double Width, double Height);
     private CancellationTokenSource? _activePrint;
     private TabSession? _printOwner;
     private string? _printRequestId;
@@ -28,6 +27,34 @@ public partial class MainWindow
         try { using var defaultQueue = LocalPrintServer.GetDefaultPrintQueue(); defaultName = defaultQueue.FullName; } catch { }
         return queues.Select(q => new { name = q.FullName, isDefault = q.FullName == defaultName,
             isPdf = q.QueueDriver?.Name == "Microsoft Print To PDF" || PrintInbox.IsDaydayPrinter(q.FullName, q.QueueDriver?.Name, q.QueuePort?.Name, q.Comment) }).ToArray();
+    }
+
+    private static object? GetPrintableSheet(string printer, double width, double height)
+    {
+        if (!double.IsFinite(width) || !double.IsFinite(height) || width <= 0 || height <= 0) return null;
+        using var server = new LocalPrintServer();
+        using var queues = server.GetPrintQueues(new[] { EnumeratedPrintQueueTypes.Local, EnumeratedPrintQueueTypes.Connections });
+        var queue = queues.FirstOrDefault(q => q.FullName == printer);
+        if (queue == null) return null;
+        var ticket = queue.UserPrintTicket ?? queue.DefaultPrintTicket;
+        if (ticket == null) return null;
+        var request = ticket.Clone();
+        double shortSide = Math.Min(width, height) / .75, longSide = Math.Max(width, height) / .75;
+        var media = queue.GetPrintCapabilities(ticket).PageMediaSizeCapability.FirstOrDefault(s =>
+            s.Width is double w && s.Height is double h &&
+            Math.Abs(Math.Min(w, h) - shortSide) < 2 && Math.Abs(Math.Max(w, h) - longSide) < 2);
+        request.PageMediaSize = media ?? new PageMediaSize(shortSide, longSide);
+        request.PageOrientation = width > height ? PageOrientation.Landscape : PageOrientation.Portrait;
+        var valid = queue.MergeAndValidatePrintTicket(ticket, request).ValidatedPrintTicket;
+        var caps = queue.GetPrintCapabilities(valid);
+        if (caps.OrientedPageMediaWidth is not double wSheet || caps.OrientedPageMediaHeight is not double hSheet ||
+            caps.PageImageableArea is not { } area || !(wSheet > 0 && hSheet > 0)) return null;
+        double left = Math.Max(0, area.OriginWidth), top = Math.Max(0, area.OriginHeight);
+        double usableWidth = Math.Min(area.ExtentWidth, wSheet - left), usableHeight = Math.Min(area.ExtentHeight, hSheet - top);
+        if (!(usableWidth > 0 && usableHeight > 0)) return null;
+        return new { width = Math.Abs(wSheet * .75 - width) < 1 ? width : wSheet * .75,
+            height = Math.Abs(hSheet * .75 - height) < 1 ? height : hSheet * .75, x = left * .75, top = top * .75,
+            usableWidth = usableWidth * .75, usableHeight = usableHeight * .75 };
     }
 
     private void BeginOutputTransfer(TabSession session, JsonElement root)
@@ -96,9 +123,16 @@ public partial class MainWindow
         finally { transfer.Buffer.Close(); }
     }
 
+    private static async Task ReleasePrintJobAsync(TabSession session, PhysicalPrintJob job)
+    {
+        await job.Finished;
+        if (session.PrintJob == job) session.PrintJob = null;
+    }
+
     private void CancelOutput(TabSession session, string id)
     {
-        if (_printOwner == session && _printRequestId == id) _activePrint?.Cancel();
+        if (session.PrintJob is { } job && job.Id == id) job.Cancel();
+        else if (_printOwner == session && _printRequestId == id) _activePrint?.Cancel();
         else if (_outputTransfers.TryGetValue(id, out var transfer) && transfer.Session == session &&
                  GetString(transfer.Options, "operation") == "print")
         {
@@ -111,6 +145,35 @@ public partial class MainWindow
     private async Task<PdfPrintSaveDialog.Selection?> PrintDesktopPdfAsync(CoreWebView2SharedBuffer buffer, JsonElement options,
         TabSession session, string requestId)
     {
+        if (GetString(options, "streamId") is { } streamId)
+        {
+            if (!Guid.TryParseExact(streamId, "D", out _)) throw new InvalidDataException("인쇄 작업 번호가 잘못됐습니다.");
+            int first = GetInt32(options, "streamFirst"), perCopy = GetInt32(options, "pagesPerCopy");
+            int copiesInJob = GetInt32(options, "copies");
+            string device = GetString(options, "printer") ?? "";
+            var media = ReadPrintMedia(options);
+            var job = session.PrintJob;
+            if (job == null || job.Finished.IsCompleted)
+            {
+                if (first != 1) throw new InvalidOperationException("인쇄 작업이 종료됐습니다.");
+                job = new PhysicalPrintJob(streamId, device, PrintFileName(GetString(options, "name")),
+                    GetString(options, "duplex") ?? "", GetString(options, "color") ?? "", perCopy, copiesInJob);
+                session.PrintJob = job;
+                _ = ReleasePrintJobAsync(session, job);
+            }
+            if (job.Id != streamId) throw new InvalidOperationException("다른 인쇄 작업이 진행 중입니다.");
+            try
+            {
+                var bytes = GC.AllocateUninitializedArray<byte>(checked((int)buffer.Size));
+                using (var source = buffer.OpenStream()) source.ReadExactly(bytes);
+                SendHostCommand(session, new { cmd = "output-progress", requestId, canCancel = true, message = "프린터 전송 중 · Esc로 취소" });
+                await job.AppendAsync(bytes, media, first);
+                if (first + (long)media[^1].Last - 1 == job.TotalPages) await job.Finished;
+            }
+            catch { job.Cancel(); await job.Finished; throw; }
+            finally { if (job.Finished.IsCompleted && session.PrintJob == job) session.PrintJob = null; }
+            return null;
+        }
         if (_activePrint is not null || _environment is null) throw new InvalidOperationException("다른 인쇄 작업이 진행 중입니다.");
         string printer = GetString(options, "printer") ?? "";
         bool pdfPrinter, daydayPrinter;
@@ -199,85 +262,28 @@ public partial class MainWindow
     private static async Task RenderDesktopPrintAsync(CoreWebView2Environment environment, CoreWebView2SharedBuffer buffer, JsonElement options, string printer,
         CancellationToken token, Action<bool, string> progress)
     {
-        string jobDirectory = Path.Combine(Path.GetTempPath(), "DaydayPDF", "Print", Guid.NewGuid().ToString("N"));
         var media = ReadPrintMedia(options);
-        string name = PrintFileName(GetString(options, "name"));
-        string path = Path.Combine(jobDirectory, name);
-        int submitted = 0;
-        CoreWebView2Controller? controller = null;
+        int copies = GetInt32(options, "copies"), count = media[^1].Last;
+        var job = new PhysicalPrintJob(Guid.NewGuid().ToString(), printer, PrintFileName(GetString(options, "name")),
+            GetString(options, "duplex") ?? "", GetString(options, "color") ?? "", count, copies);
+        using var cancellation = token.Register(job.Cancel);
         try
         {
-            Directory.CreateDirectory(jobDirectory);
-            using (var source = buffer.OpenStream())
-            await using (var spool = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None,
-                1024 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
+            var bytes = GC.AllocateUninitializedArray<byte>(checked((int)buffer.Size));
+            using (var source = buffer.OpenStream()) source.ReadExactly(bytes);
+            progress(true, "프린터 전송 중 · Esc로 취소");
+            for (int copy = 0; copy < copies; copy++)
             {
-                await source.CopyToAsync(spool, 1024 * 1024, token);
-            }
-            controller = await environment.CreateCoreWebView2ControllerAsync(EnsureControllerParkingHostHandle());
-            token.ThrowIfCancellationRequested();
-            controller.Bounds = new System.Drawing.Rectangle(0, 0, 1200, 900);
-            controller.IsVisible = false;
-            var core = controller.CoreWebView2;
-            core.Settings.AreHostObjectsAllowed = false;
-            core.Settings.IsWebMessageEnabled = false;
-            core.Settings.IsScriptEnabled = false;
-            core.Settings.AreDefaultContextMenusEnabled = false;
-            core.PermissionRequested += (_, e) => e.State = CoreWebView2PermissionState.Deny;
-            core.NewWindowRequested += (_, e) => e.Handled = true;
-            core.DownloadStarting += (_, e) => e.Cancel = true;
-            const string jobHost = "print.pdfeditor.local";
-            var uri = new Uri("https://" + jobHost + "/" + Uri.EscapeDataString(name));
-            core.SetVirtualHostNameToFolderMapping(jobHost, jobDirectory, CoreWebView2HostResourceAccessKind.Deny);
-            core.NavigationStarting += (_, e) => { if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var target) || target != uri) e.Cancel = true; };
-            var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            core.NavigationCompleted += (_, e) => ready.TrySetResult(e.IsSuccess);
-            core.Navigate(uri.AbsoluteUri);
-            if (!await ready.Task.WaitAsync(TimeSpan.FromSeconds(60), token)) throw new IOException("인쇄할 PDF를 열지 못했습니다.");
-            await WaitForDesktopPrintReadyAsync(core, environment, jobDirectory, token);
-            await core.ExecuteScriptAsync("document.title = " + JsonSerializer.Serialize(name));
-            var settings = environment.CreatePrintSettings();
-            settings.PrinterName = printer;
-            int copies = GetInt32(options, "copies");
-            settings.Copies = media.Count == 1 ? copies : 1;
-            settings.HeaderTitle = name;
-            settings.ShouldPrintBackgrounds = true;
-            settings.ShouldPrintHeaderAndFooter = false;
-            settings.MarginTop = settings.MarginBottom = settings.MarginLeft = settings.MarginRight = 0;
-            settings.ColorMode = GetString(options, "color") == "mono" ? CoreWebView2PrintColorMode.Grayscale : CoreWebView2PrintColorMode.Color;
-            settings.Duplex = GetString(options, "duplex") switch {
-                "long" => CoreWebView2PrintDuplex.TwoSidedLongEdge, "short" => CoreWebView2PrintDuplex.TwoSidedShortEdge,
-                _ => CoreWebView2PrintDuplex.OneSided };
-            settings.MediaSize = CoreWebView2PrintMediaSize.Custom;
-            int batches = media.Count == 1 ? 1 : copies;
-            for (int copy = 0; copy < batches; copy++)
-            {
-                foreach (var run in media)
-                {
-                    token.ThrowIfCancellationRequested();
-                    bool landscape = run.Width > run.Height;
-                    settings.Orientation = landscape ? CoreWebView2PrintOrientation.Landscape : CoreWebView2PrintOrientation.Portrait;
-                    settings.PageWidth = Math.Min(run.Width, run.Height) / 72;
-                    settings.PageHeight = Math.Max(run.Width, run.Height) / 72;
-                    if (media.Count > 1) settings.PageRanges = $"{run.First}-{run.Last}";
-                    progress(true, "프린터 전송 중 · Esc로 남은 전송 취소");
-                    var status = await WaitForPrintSubmissionAsync(core.PrintAsync(settings), token);
-                    if (status != CoreWebView2PrintStatus.Succeeded)
-                        throw new IOException($"{name} · {run.First}–{run.Last}쪽 전송 실패 ({status}). 대기열을 확인하세요.");
-                    submitted++;
-                }
+                token.ThrowIfCancellationRequested();
+                await job.AppendAsync(bytes, media, checked(copy * count + 1));
             }
         }
         catch (OperationCanceledException error)
         {
-            if (submitted > 0) error.Data["submitted"] = true;
+            if (job.SpoolId > 0) error.Data["submitted"] = true;
             throw;
         }
-        finally
-        {
-            controller?.Close();
-            try { File.Delete(path); Directory.Delete(jobDirectory); } catch { }
-        }
+        finally { job.Cancel(); await job.Finished; }
     }
 
     internal static async Task<CoreWebView2PrintStatus> WaitForPrintSubmissionAsync(

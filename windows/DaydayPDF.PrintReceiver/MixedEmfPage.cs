@@ -16,7 +16,7 @@ internal sealed class MixedEmfPage
     private MixedEmfPage(byte[] page, int offset, int preceding)
     {
         handle = BitConverter.ToUInt16(page, 56);
-        Check(handle > 0 && handle < ushort.MaxValue);
+        Check(handle > 0);
         bounds = [Math.Min(0, BitConverter.ToInt32(page, 8)), Math.Min(0, BitConverter.ToInt32(page, 12)),
             Math.Max(BitConverter.ToInt32(page, 72), BitConverter.ToInt32(page, 16)),
             Math.Max(BitConverter.ToInt32(page, 76), BitConverter.ToInt32(page, 20))];
@@ -37,7 +37,7 @@ internal sealed class MixedEmfPage
         MixedEmfPage? mixed = null;
         using var pending = new MemoryStream();
         int count = 0, last = 0;
-        bool pathOpen = false;
+        bool pathOpen = false, usesDrawingHandle = false;
         for (int at = 0; at < length; count++)
         {
             stop.ThrowIfCancellationRequested();
@@ -59,9 +59,17 @@ internal sealed class MixedEmfPage
                 var data = pending.GetBuffer().AsSpan(0, (int)pending.Length);
                 if (data.EndsWith("GSE\r\n"u8))
                 {
+                    Check(mixed.handle < ushort.MaxValue);
+                    usesDrawingHandle = true;
                     mixed.Draw(EmfPage.DrawingBody(data), stop);
                     pending.SetLength(0);
                 }
+            }
+            else if (last is 8 or 91 && size == 32 && BitConverter.ToUInt64(record[24..]) == 0)
+            {
+                // A PolyPolygon with zero polygons and zero points makes GDI reject the entire page.
+                Check(pending.Length == 0);
+                mixed ??= new MixedEmfPage(page, at, count);
             }
             else
             {
@@ -85,7 +93,7 @@ internal sealed class MixedEmfPage
         var result = mixed.output.ToArray();
         BinaryPrimitives.WriteInt32LittleEndian(result.AsSpan(48), result.Length);
         BinaryPrimitives.WriteInt32LittleEndian(result.AsSpan(52), mixed.records);
-        BinaryPrimitives.WriteUInt16LittleEndian(result.AsSpan(56), (ushort)(mixed.handle + 1));
+        if (usesDrawingHandle) BinaryPrimitives.WriteUInt16LittleEndian(result.AsSpan(56), (ushort)(mixed.handle + 1));
         return result;
     }
 

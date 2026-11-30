@@ -288,9 +288,10 @@
 </div>
 
 
-<div class="overlay" id="closeDocOverlay" role="dialog" aria-modal="true" aria-labelledby="closeDocTitle">
+<div class="overlay" id="closeDocOverlay" role="dialog" aria-modal="true" aria-labelledby="closeDocTitle" aria-describedby="closeDocMessage">
   <div class="dialog" style="width:540px; max-width:calc(100vw - 32px)">
     <h3 id="closeDocTitle">문서 닫기</h3>
+    <div id="closeDocFolder" dir="auto" hidden></div>
     <div id="closeDocMessage" style="line-height:1.6; white-space:pre-line"></div>
     <div class="btns" style="flex-wrap:wrap">
       <button class="btn primary" id="closeDocSave">저장 (Y)</button>

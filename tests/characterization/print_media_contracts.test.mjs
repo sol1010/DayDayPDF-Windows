@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import pdfLib from 'pdf-lib';
-import { printFeedRuns, printBatches, submitPrintBatches, addPrintMediaRun, alignPrinterMedia, makePdfPrintCopy, withPrintTitle, printPaperSize, printPaperSizes } from '../../src/features/print-export/pdf-print-copy.js';
+import { fitPrintContent, unrotatePrintableSheet, printFeedRuns, printBatches, submitPrintBatches, addPrintMediaRun, alignPrinterMedia, makePdfPrintCopy, withPrintTitle, printPaperSize, printPaperSizes } from '../../src/features/print-export/pdf-print-copy.js';
 import { normalizePrintPreferences } from '../../src/ui/editor/print-dialog-controller.js';
 
 test('printable media and saved selections use the same physical dimensions', () => {
@@ -79,6 +79,29 @@ test('original-size PDF output respects rotation, crop, user units and collated 
   const fixed = await pdfLib.PDFDocument.load(await makePdfPrintCopy(pdfLib, bytes, { ...options, paper: 'legal', orientation: 'portrait', copies: 1 }));
   assert.ok(fixed.getPages().every(p => p.getWidth() === 612 && p.getHeight() === 1008));
   await assert.rejects(makePdfPrintCopy(pdfLib, bytes, { ...options, signal: AbortSignal.abort() }), { name: 'AbortError' });
+});
+
+test('physical fit keeps all four edges inside each sheet including rotated feed and asymmetric margins', async () => {
+  const landscape = { width: 840, height: 600, x: 12, top: 15, usableWidth: 800, usableHeight: 550 };
+  const portrait = unrotatePrintableSheet(landscape, true);
+  assert.deepEqual(portrait, { width: 600, height: 840, x: 15, top: 28, usableWidth: 550, usableHeight: 800 });
+  assert.deepEqual(unrotatePrintableSheet(portrait, false), landscape);
+  const input = await pdfLib.PDFDocument.create();
+  for (const size of [[840, 600], [600, 840]]) input.addPage(size).drawRectangle({ width: size[0], height: size[1] });
+  const result = await pdfLib.PDFDocument.load(await makePdfPrintCopy(pdfLib, await input.save(), {
+    copies: 1, sheets: [{ last: 1, sheet: landscape }, { last: 2, sheet: portrait }],
+  }));
+  for (const [i, sheet] of [landscape, portrait].entries()) {
+    const page = result.getPage(i);
+    assert.deepEqual(page.getSize(), { width: sheet.width, height: sheet.height });
+    const fit = fitPrintContent(sheet.width, sheet.height, sheet);
+    assert.ok(fit.x >= sheet.x && fit.top >= sheet.top);
+    assert.ok(fit.x + fit.scale * sheet.width <= sheet.x + sheet.usableWidth + 1e-8);
+    assert.ok(fit.top + fit.scale * sheet.height <= sheet.top + sheet.usableHeight + 1e-8);
+    const stream = page.node.Contents().lookup(0);
+    const content = new TextDecoder().decode(pdfLib.decodePDFRawStream(stream).decode());
+    assert.ok(content.includes(fit.scale + ' 0 0 ' + fit.scale));
+  }
 });
 
 test('physical printers keep one feed direction across standard and custom sheets', async () => {

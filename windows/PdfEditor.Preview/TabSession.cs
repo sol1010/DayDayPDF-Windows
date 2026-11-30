@@ -87,7 +87,37 @@ public sealed class TabSession : INotifyPropertyChanged
         }
     }
 
-    internal bool CanUnloadPreview => !IsDirty && !HasHistory && HasDocument && ViewReady &&
+    private CancellationTokenSource? readCancellation;
+    private Task<CoreWebView2SharedBuffer>? pendingRead;
+    internal void BeginFileRead(Func<CancellationToken, Task<CoreWebView2SharedBuffer>> read)
+    {
+        DiscardFileRead();
+        readCancellation = new();
+        pendingRead = read(readCancellation.Token);
+    }
+
+    internal Task<CoreWebView2SharedBuffer>? TakeFileRead()
+    {
+        var task = pendingRead;
+        pendingRead = null;
+        return task;
+    }
+
+    private void DiscardFileRead()
+    {
+        readCancellation?.Cancel();
+        readCancellation?.Dispose();
+        readCancellation = null;
+        if (TakeFileRead() is { } discarded) _ = CloseAfterReadAsync(discarded);
+    }
+
+    private static async Task CloseAfterReadAsync(Task<CoreWebView2SharedBuffer> discarded)
+    {
+        try { (await discarded).Close(); } catch { }
+    }
+
+    internal PhysicalPrintJob? PrintJob { get; set; }
+    internal bool CanUnloadPreview => PrintJob == null && !IsDirty && !HasHistory && HasDocument && ViewReady &&
         !RestoreFromAutosave && DocPath is not null;
 
     public bool IsDirty
@@ -151,6 +181,9 @@ public sealed class TabSession : INotifyPropertyChanged
 
     internal void CloseController()
     {
+        DiscardFileRead();
+        PrintJob?.Cancel();
+        PrintJob = null;
         CoreWebView2Controller? controller = Controller;
         Controller = null;
         ViewReady = false;

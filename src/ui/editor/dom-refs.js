@@ -4,7 +4,7 @@ export const EDITOR_DOM_IDS = Object.freeze([
   'appVer', 'betaTag', 'btnAppend', 'btnBlank', 'btnConnectArrow', 'btnFit', 'btnFitPage', 'btnOpen', 'btnOrig',
   'btnDocumentTools', 'btnPrint', 'btnRedo', 'btnRegion', 'btnRotL', 'btnRotR', 'btnSave', 'btnSaveAs', 'btnSearch',
   'btnSettings', 'btnShape', 'btnTabList', 'btnText', 'btnThumbs', 'btnUndo',
-  'btnZoomIn', 'btnZoomOut', 'closeDocCancel', 'closeDocMessage',
+  'btnZoomIn', 'btnZoomOut', 'closeDocCancel', 'closeDocTitle', 'closeDocFolder', 'closeDocMessage',
   'closeDocOk', 'closeDocSave', 'closeDocSaveAs', 'closeDocOverlay', 'crCancel', 'crCanvas', 'crInfo', 'crOk',
   'crOverlay', 'crRect', 'crReset', 'crScroll', 'crStage', 'ctxMenu', 'dropHint', 'exCancel',
   'exCount', 'exDel', 'exImage', 'exOverlay', 'exPdf', 'fileInput', 'imgCrCancel', 'imgCrImage',

@@ -12,6 +12,7 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        if (args is ["--single-job-print", var output]) { SingleJobPrintChecks.Run(output); return 0; }
         if (args is ["--print-cancel"]) { CheckPendingPrintCancellation().GetAwaiter().GetResult(); return 0; }
         if (args is ["--preview-memory"]) { CheckPreviewMemory(); return 0; }
         if (args is ["--spool-read"]) { SpoolReadChecks.Run().GetAwaiter().GetResult(); return 0; }
@@ -59,7 +60,8 @@ internal static class Program
         }
         if (args.Length == 0) return 0;
         bool pdfAndTabs = args[0] == "--pdf-and-tabs";
-        if (args.Length != 3 || (!pdfAndTabs && !args[0].StartsWith("DaydayPDF Verification ", StringComparison.Ordinal)))
+        bool openBuffer = args[0] == "--open-buffer";
+        if (args.Length != 3 || (!pdfAndTabs && !openBuffer && !args[0].StartsWith("DaydayPDF Verification ", StringComparison.Ordinal)))
             throw new ArgumentException("Use only an explicitly named verification printer, PDF input and test profile directory.");
         var application = new Application();
         int result = 1;
@@ -69,6 +71,37 @@ internal static class Program
                 var owner = (MainWindow)RuntimeHelpers.GetUninitializedObject(typeof(MainWindow));
                 typeof(MainWindow).GetField("_environment", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(owner, environment);
                 var bytes = await File.ReadAllBytesAsync(args[1]);
+                if (openBuffer)
+                {
+                    const BindingFlags methods = BindingFlags.Instance | BindingFlags.NonPublic;
+                    var read = typeof(MainWindow).GetMethod("ReadFileBufferAsync", methods)!;
+                    var start = typeof(TabSession).GetMethod("BeginFileRead", methods)!;
+                    var take = typeof(TabSession).GetMethod("TakeFileRead", methods)!;
+                    var close = typeof(TabSession).GetMethod("CloseController", methods)!;
+                    var tab = new TabSession("test", null);
+                    Func<CancellationToken, Task<CoreWebView2SharedBuffer>> startRead = stop =>
+                        (Task<CoreWebView2SharedBuffer>)read.Invoke(owner, [args[1], stop])!;
+                    start.Invoke(tab, [startRead]);
+                    var ready = (Task<CoreWebView2SharedBuffer>)take.Invoke(tab, null)!;
+                    using var prefetched = await ready.WaitAsync(TimeSpan.FromSeconds(15));
+                    using var stream = prefetched.OpenStream();
+                    var actual = new byte[checked((int)prefetched.Size)];
+                    stream.ReadExactly(actual);
+                    if (!actual.SequenceEqual(bytes) || take.Invoke(tab, null) != null) throw new Exception("Prefetched bytes changed or were handed off twice.");
+                    CancellationToken cancellation = default;
+                    Func<CancellationToken, Task<CoreWebView2SharedBuffer>> slow = async stop =>
+                    {
+                        cancellation = stop;
+                        await Task.Delay(Timeout.Infinite, stop);
+                        throw new InvalidOperationException();
+                    };
+                    start.Invoke(tab, [slow]);
+                    close.Invoke(tab, null);
+                    if (!cancellation.IsCancellationRequested || take.Invoke(tab, null) != null) throw new Exception("Closed tab retained its pending read.");
+                    Console.WriteLine("WebView2 file prefetch: exact bytes, single handoff, closed tab releases pending read.");
+                    result = 0;
+                    return;
+                }
                 using var buffer = environment.CreateSharedBuffer((ulong)bytes.Length);
                 using (var stream = buffer.OpenStream()) await stream.WriteAsync(bytes);
                 using var options = JsonDocument.Parse(JsonSerializer.Serialize(new { printer = pdfAndTabs ? "DaydayPDF" : args[0], copies = 1, color = "color", duplex = "single", orientation = "portrait", paper = "a4" }));

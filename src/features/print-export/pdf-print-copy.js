@@ -106,7 +106,19 @@ export async function withPrintTitle(pdfLib, bytes, name) {
   return pdf.save();
 }
 
-export async function makePdfPrintCopy(pdfLib, bytes, { paper, orientation, copies, name, signal, flattenAnnotations }) {
+export function unrotatePrintableSheet(sheet, feedLandscape) {
+  return { width: sheet.height, height: sheet.width, usableWidth: sheet.usableHeight, usableHeight: sheet.usableWidth,
+    x: feedLandscape ? sheet.top : sheet.height - sheet.top - sheet.usableHeight,
+    top: feedLandscape ? sheet.width - sheet.x - sheet.usableWidth : sheet.x };
+}
+
+export function fitPrintContent(width, height, sheet) {
+  const scale = Math.min(sheet.usableWidth / width, sheet.usableHeight / height);
+  return { scale, x: sheet.x + (sheet.usableWidth - width * scale) / 2,
+    top: sheet.top + (sheet.usableHeight - height * scale) / 2 };
+}
+
+export async function makePdfPrintCopy(pdfLib, bytes, { paper, orientation, copies, name, signal, flattenAnnotations, sheets }) {
   if (!Number.isInteger(copies) || copies < 1 || copies > 999) throw new Error('인쇄 매수를 확인하세요.');
   let source = await pdfLib.PDFDocument.load(bytes, { updateMetadata: false });
   const annotated = source.getPages().flatMap((page, i) => {
@@ -130,6 +142,7 @@ export async function makePdfPrintCopy(pdfLib, bytes, { paper, orientation, copi
     return { left: box.x, bottom: box.y, right: box.x + box.width, top: box.y + box.height };
   });
   const embeddedPages = await output.embedPages(sourcePages, boxes);
+  let runIndex = 0;
   for (const [index, page] of sourcePages.entries()) {
     signal?.throwIfAborted();
     const embedded = embeddedPages[index];
@@ -139,9 +152,15 @@ export async function makePdfPrintCopy(pdfLib, bytes, { paper, orientation, copi
     const height = sideways ? embedded.width : embedded.height;
     const unit = page.node.lookup(pdfLib.PDFName.of('UserUnit'))?.asNumber?.() || 1;
     const direction = orientation === 'auto' ? (width > height ? 'landscape' : 'portrait') : orientation;
-    const [paperWidth, paperHeight] = printPaperSize(paper, direction) || [width * unit, height * unit];
-    const scale = Math.min(paperWidth / width, paperHeight / height);
-    let x = (paperWidth - width * scale) / 2, y = (paperHeight - height * scale) / 2;
+    if (sheets && index + 1 > sheets[runIndex].last) runIndex++;
+    const sheet = sheets?.[runIndex].sheet;
+    const [paperWidth, paperHeight] = sheet ? [sheet.width, sheet.height]
+      : printPaperSize(paper, direction) || [width * unit, height * unit];
+    const fit = fitPrintContent(width, height, sheet || {
+      x: 0, top: 0, usableWidth: paperWidth, usableHeight: paperHeight,
+    });
+    const scale = fit.scale;
+    let x = fit.x, y = paperHeight - fit.top - height * scale;
     if (rotation === 90) y += embedded.width * scale;
     if (rotation === 180) { x += embedded.width * scale; y += embedded.height * scale; }
     if (rotation === 270) x += embedded.height * scale;

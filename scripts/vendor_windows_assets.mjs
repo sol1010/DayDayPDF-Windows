@@ -53,7 +53,7 @@ for (const [url, targetRelative] of downloads) {
 
 await copyFile(resolve(root, 'THIRD_PARTY_NOTICES.txt'), resolve(vendorRoot, 'licenses/THIRD_PARTY_NOTICES.txt'));
 
-const targets = [...copies.map(([, target]) => target), ...downloads.map(([, target]) => target)].sort();
+const targets = ['licenses/PDFium-native-8179.txt', ...copies.map(([, target]) => target), ...downloads.map(([, target]) => target)].sort();
 const manifest = [];
 for (const relativePath of targets) {
   const bytes = await readFile(resolve(vendorRoot, relativePath));

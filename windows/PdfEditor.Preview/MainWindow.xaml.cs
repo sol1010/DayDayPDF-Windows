@@ -85,7 +85,7 @@ public partial class MainWindow : Window
     private readonly Queue<LaunchRequest> _pendingRequests = new();
     private bool _drainingLaunchRequests;
     private bool _restoringDesktopTabs;
-    private readonly Dictionary<string, TaskCompletionSource<string>> _pendingCloseConfirmations = new();
+    private readonly Dictionary<string, (TabSession Session, TaskCompletionSource<string> Completion)> _pendingCloseConfirmations = new();
     private readonly Dictionary<string, (TabSession Session, TaskCompletionSource<bool> Completion)> _pendingCloseSaves = new();
     private readonly HashSet<Guid> _closingTabs = new();
     private readonly HashSet<Guid> _discardedCloseTabs = new();
@@ -269,7 +269,8 @@ public partial class MainWindow : Window
         bool pasteClipboardOnReady = false,
         string? titleOverride = null,
         Guid? sessionId = null,
-        bool restoreFromAutosave = false)
+        bool restoreFromAutosave = false,
+        bool readWhileStarting = true)
     {
         if (_environment is null) throw new InvalidOperationException("WebView2 환경이 준비되지 않았습니다.");
         string title = titleOverride ?? (path is null ? "새 문서" : Path.GetFileNameWithoutExtension(DaydayPDF.Printing.PrintInbox.DisplayName(path)));
@@ -282,6 +283,8 @@ public partial class MainWindow : Window
         };
         TabRegistry.Register(session, this);
         NativeTabs.Add(session);
+        if (readWhileStarting && session.PendingOpenPath is { } openPath)
+            session.BeginFileRead(stop => ReadFileBufferAsync(openPath, stop));
         string stage = "WebView2 Controller 생성";
         try
         {
@@ -301,7 +304,7 @@ public partial class MainWindow : Window
             owner.ConfigureWebView(session);
             stage = "단일 문서 화면 탐색";
             string startup = restoreFromAutosave ? "&restore=1" :
-                activate && path is not null ? "&opening=1" : string.Empty;
+                (activate || readWhileStarting) && path is not null ? "&opening=1" : string.Empty;
             controller.CoreWebView2.Navigate($"{LocalViewUrl}?tab={session.Id:N}{startup}");
 
             stage = "초기 탭 활성화";
@@ -476,7 +479,7 @@ public partial class MainWindow : Window
                 return;
             }
 
-            if (type is "output-printers" or "output-put" or "output-put-done" or "output-open-saved" or "output-resources" or "output-cancel")
+            if (type is "output-printers" or "output-sheet" or "output-put" or "output-put-done" or "output-open-saved" or "output-resources" or "output-cancel")
             {
                 if (GetInt32(root, "apiVersion") != HostApiVersion) return;
                 if (type == "output-open-saved")
@@ -493,6 +496,16 @@ public partial class MainWindow : Window
                     {
                         SendHostCommand(session, new { cmd = "output-result", requestId, ok = false, error = error.Message });
                     }
+                }
+                else if (type == "output-sheet")
+                {
+                    string requestId = GetString(root, "requestId") ?? "";
+                    string printer = GetString(root, "printer") ?? "";
+                    double width = root.GetProperty("width").GetDouble(), height = root.GetProperty("height").GetDouble();
+                    object? sheet = null;
+                    try { sheet = await Task.Run(() => GetPrintableSheet(printer, width, height)); }
+                    catch (Exception error) { System.Diagnostics.Debug.WriteLine(error.Message); }
+                    SendHostCommand(session, new { cmd = "output-result", requestId, ok = true, sheet });
                 }
                 else if (type == "output-resources") SendPrintResources(session, root);
                 else if (type == "output-cancel") CancelOutput(session, GetString(root, "requestId") ?? "");
@@ -672,8 +685,8 @@ public partial class MainWindow : Window
             {
                 string? requestId = GetString(root, "requestId");
                 if (requestId is not null &&
-                    _pendingCloseConfirmations.Remove(requestId, out TaskCompletionSource<string>? pending))
-                    pending.TrySetResult(GetString(root, "choice") ?? (GetBoolean(root, "confirmed") ? "discard" : "cancel"));
+                    _pendingCloseConfirmations.TryGetValue(requestId, out var pending) && pending.Session == session)
+                    pending.Completion.TrySetResult(GetString(root, "choice") ?? (GetBoolean(root, "confirmed") ? "discard" : "cancel"));
                 return;
             }
 
@@ -854,8 +867,7 @@ public partial class MainWindow : Window
         {
             while (_pendingRequests.TryPeek(out LaunchRequest? request))
             {
-                string[] valid = request.Files.Where(IsReadablePdf)
-                    .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                string[] valid = await ReadablePathsAsync(request.Files);
                 if (valid.Length == 0)
                 {
                     _pendingRequests.Dequeue();
@@ -867,7 +879,7 @@ public partial class MainWindow : Window
                 try
                 {
                     if (request.Action == "merge") await MergeLaunchRequestAsync(valid);
-                    else await OpenPathsWithChoiceAsync(valid);
+                    else await OpenPathsWithChoiceAsync(valid, pathsChecked: true);
                 }
                 catch (Exception error)
                 {
@@ -905,9 +917,13 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task OpenPathsWithChoiceAsync(IEnumerable<string> paths)
+    private static Task<string[]> ReadablePathsAsync(IEnumerable<string> paths) =>
+        Task.Run(() => paths.Distinct(StringComparer.OrdinalIgnoreCase).Where(IsReadablePdf).ToArray());
+
+    private async Task OpenPathsWithChoiceAsync(IEnumerable<string> paths, bool pathsChecked = false)
     {
-        string[] valid = FilterAlreadyOpenPaths(paths, out TabSession? existing);
+        var readable = pathsChecked ? paths : await ReadablePathsAsync(paths);
+        string[] valid = FilterAlreadyOpenPaths(readable, out TabSession? existing);
         if (valid.Length == 0)
         {
             if (existing is not null) ActivateExistingSession(existing);
@@ -925,9 +941,8 @@ public partial class MainWindow : Window
         else if (mode == "merge") await SendMergeCandidatesAsync(promptSession, valid);
     }
 
-    private async Task OpenPathsAsync(IEnumerable<string> paths)
+    private async Task OpenPathsAsync(string[] valid)
     {
-        string[] valid = paths.Where(IsReadablePdf).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if (valid.Length == 0) return;
         TabSession? reusable = NativeTabs.Count == 1 && _activeSession is { } active &&
             !active.HasDocument && !active.IsDirty && active.PendingOpenPath is null ? active : null;
@@ -953,7 +968,7 @@ public partial class MainWindow : Window
             }
             else
             {
-                session = await CreateTabAsync(path, activate: false);
+                session = await CreateTabAsync(path, activate: false, readWhileStarting: first == null);
             }
             first ??= session;
         }
@@ -1009,23 +1024,23 @@ public partial class MainWindow : Window
     {
         if (_environment is null || session.WebView is null) return;
         var file = new FileInfo(path);
-        await using var source = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.Read,
-            1, FileOptions.Asynchronous | FileOptions.SequentialScan);
-        long length = source.Length;
-        if (length <= 0 || length > MaximumSharedFileSize)
-            throw new IOException($"지원하지 않는 PDF 크기입니다: {file.Name}");
         if (command == "open-document")
             SendHostCommand(session, new { cmd = "prepare-document" });
+        var pending = command == "open-document" ? session.TakeFileRead() : null;
+        var controller = session.Controller;
+        CoreWebView2SharedBuffer buffer;
+        try { buffer = await (pending ?? ReadFileBufferAsync(path, CancellationToken.None)); }
+        catch (OperationCanceledException) when (session.Controller != controller || session.Owner is null) { return; }
+        if (session.Controller != controller || session.WebView is null)
+        {
+            buffer.Close();
+            return;
+        }
+        long length = checked((long)buffer.Size);
         string requestId = Guid.NewGuid().ToString("N");
-        CoreWebView2SharedBuffer buffer = _environment.CreateSharedBuffer((ulong)length);
         OutboundBuffers[requestId] = new OutboundBuffer(session, buffer);
         try
         {
-            using (Stream destination = buffer.OpenStream())
-            {
-                await source.CopyToAsync(destination, 1024 * 1024);
-                await destination.FlushAsync();
-            }
             session.WebView.PostSharedBufferToScript(
                 buffer,
                 CoreWebView2SharedBufferAccess.ReadOnly,
@@ -1044,6 +1059,26 @@ public partial class MainWindow : Window
             ReleaseOutboundBuffer(requestId);
             throw;
         }
+    }
+
+    private async Task<CoreWebView2SharedBuffer> ReadFileBufferAsync(string path, CancellationToken stop)
+    {
+        var environment = _environment ?? throw new InvalidOperationException();
+        await using var source = await Task.Run(() => new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+            1, FileOptions.Asynchronous | FileOptions.SequentialScan), stop);
+        long length = source.Length;
+        if (length <= 0 || length > MaximumSharedFileSize)
+            throw new IOException($"지원하지 않는 PDF 크기입니다: {Path.GetFileName(path)}");
+        stop.ThrowIfCancellationRequested();
+        var buffer = environment.CreateSharedBuffer((ulong)length);
+        try
+        {
+            using var destination = buffer.OpenStream();
+            await source.CopyToAsync(destination, 1024 * 1024, stop);
+            await destination.FlushAsync(stop);
+            return buffer;
+        }
+        catch { buffer.Close(); throw; }
     }
 
     private void ReleaseOutboundBuffer(string requestId)
@@ -1256,7 +1291,12 @@ public partial class MainWindow : Window
         if (session.Owner != this || !NativeTabs.Contains(session)) return;
         TabSession? previous = _activeSession;
         if (previous is not null && previous != session)
+        {
+            foreach (var (id, pending) in _pendingCloseConfirmations)
+                if (pending.Session == previous && pending.Completion.TrySetResult("cancel"))
+                    SendHostCommand(previous, new { cmd = "dismiss-close-confirmation", requestId = id });
             ParkController(previous);
+        }
         foreach (TabSession tab in NativeTabs)
             tab.IsActive = tab == session;
         _activeSession = session;
@@ -1403,20 +1443,29 @@ public partial class MainWindow : Window
     private async Task<bool> ConfirmUnsavedChangesAsync(TabSession session)
     {
         if (session.Owner != this || !session.ViewReady || session.WebView is null) return false;
-        ActivateSession(session);
+        SelectOnlyNativeTab(session);
+        if (_activeSession != session) ActivateSession(session);
+        else EnsureNativeTabVisible(session);
+        bool canSaveInPlace = await CanSaveInPlaceAsync(session);
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        if (_activeSession != session || session.Owner != this || !session.ViewReady) return false;
 
+        string? path = session.IsTemporaryPrint ? null : session.DocPath;
+        string fileName = string.IsNullOrEmpty(path) ? session.Title : Path.GetFileName(path);
+        if (!fileName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) fileName += ".pdf";
         string requestId = Guid.NewGuid().ToString("N");
         var completion = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pendingCloseConfirmations[requestId] = completion;
+        _pendingCloseConfirmations[requestId] = (session, completion);
         SendHostCommand(session, new
         {
             cmd = "confirm-close", apiVersion = HostApiVersion, requestId,
-            title = session.Title, temporaryPrint = session.IsTemporaryPrint, canSaveInPlace = await CanSaveInPlaceAsync(session)
+            title = fileName, folder = path is null ? null : Path.GetDirectoryName(path),
+            temporaryPrint = session.IsTemporaryPrint, canSaveInPlace
         });
         try
         {
             string choice = await completion.Task;
-            if (session.Owner != this) return false;
+            if (session.Owner != this || _activeSession != session) return false;
             if (choice is "save" or "save-as")
                 return await SaveBeforeCloseAsync(session, saveAs: choice == "save-as");
             return choice == "discard";
@@ -2621,8 +2670,8 @@ public partial class MainWindow : Window
         _startupProgressTimer.Stop();
         _startupReadyTimeoutTimer.Stop();
         _contentProgressTimer.Stop();
-        foreach (TaskCompletionSource<string> pending in _pendingCloseConfirmations.Values)
-            pending.TrySetResult("cancel");
+        foreach (var pending in _pendingCloseConfirmations.Values)
+            pending.Completion.TrySetResult("cancel");
         _pendingCloseConfirmations.Clear();
         foreach (var pending in _pendingCloseSaves.Values) pending.Completion.TrySetResult(false);
         _pendingCloseSaves.Clear();
@@ -2776,7 +2825,7 @@ public partial class MainWindow : Window
     {
         firstExisting = null;
         var result = new List<string>();
-        foreach (string path in paths.Where(IsReadablePdf).Distinct(StringComparer.OrdinalIgnoreCase))
+        foreach (string path in paths)
         {
             TabSession? existing = FindOpenSession(path);
             if (existing is not null)

@@ -9,7 +9,7 @@ namespace PdfEditor.Preview;
 public sealed class SingleInstanceCoordinator : IDisposable
 {
     private static string MutexName => @"Local\DaydayPDF.Editor.v2." + DaydayPDF.Printing.PrintInbox.UserKey;
-    private static string PipeName => "DaydayPDF.Editor.v2.Commands." + DaydayPDF.Printing.PrintInbox.UserKey;
+    private static string PipeName => DaydayPDF.Printing.PrintInbox.EditorPipeName;
 
     private readonly CancellationTokenSource _cancellation = new();
     private Mutex? _mutex;

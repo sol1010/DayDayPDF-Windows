@@ -20,7 +20,7 @@
     background: var(--border); transition: background .15s;
   }
   #sideGrip:hover, #sideGrip.dragging { background: var(--accent); }
-  .thumb {
+  .thumb, .openingThumb {
     position: relative; margin: 0; width: var(--thumbw, 168px); cursor: pointer;
     border: 2px solid transparent; border-radius: 6px; padding: 3px;
     align-self: center; display: flex; flex-direction: column; align-items: center;
@@ -37,7 +37,14 @@
     box-shadow: var(--shadow-thumb); margin-inline: auto;
   }
   .thumb .blankThumb { aspect-ratio: 210/297; }
-  .thumb .num {
+  .openingThumbs { display: contents; }
+  .openingThumb { background: transparent; font: inherit; }
+  .openingPaper { display: block; width: 100%; aspect-ratio: 1; visibility: hidden; }
+  .openingPaper[data-sized] { visibility: visible; background: white; box-shadow: var(--shadow-thumb); border-radius: 3px; overflow: hidden; }
+  .openingPaper canvas { display: block; width: 100%; height: 100%; }
+  .thumb img[data-measuring] { visibility: hidden; }
+  html[data-editor-mode="desktop-view"] body:has(.openingPaper[data-sized]) #spinner { pointer-events: none; background: transparent; }
+  .thumb .num, .openingThumb .num {
     width: 100%; text-align: center; color: var(--dim); font-size: 11px; margin-top: 4px;
   }
 

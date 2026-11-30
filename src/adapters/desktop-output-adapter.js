@@ -43,7 +43,9 @@ export function createDesktopOutputAdapter(host) {
     });
   }
   return {
+    cancelPrint: streamId => host.send({ type: 'output-cancel', apiVersion: 4, requestId: streamId }),
     printers: () => request({ type: 'output-printers' }),
+    printableSheet: (printer, width, height) => request({ type: 'output-sheet', printer, width, height }).then(reply => reply.sheet),
     resources: (action = 'sample') => request({ type: 'output-resources', action }, undefined, 5000),
     print: (bytes, options, progress) => request({ type: 'output-put', operation: 'print', ...options }, bytes, 600000, progress),
     save: (bytes, name) => request({ type: 'output-put', operation: 'save-copy', name }, bytes),

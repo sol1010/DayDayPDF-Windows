@@ -14,3 +14,4 @@
 /LICENSE text eol=lf
 /assets/windows-vendor/licenses/*.txt text eol=lf
 /assets/windows-vendor/pdfium/2.15.0/LICENSE* -text
+/assets/windows-vendor/licenses/PDFium-native-8179.txt -text

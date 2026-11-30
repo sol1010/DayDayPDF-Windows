@@ -93,3 +93,6 @@ qpdf-run 0.2.1: MIT License, Copyright (c) 2026 CrabPDF contributors
 
 Microsoft.Web.WebView2 SDK: BSD-3-Clause. See WebView2-SDK-LICENSE.txt and WebView2-SDK-NOTICE.txt in assets/windows-vendor/licenses.
 .NET and Windows Desktop runtime notices are in assets/windows-vendor/licenses/dotnet-*.
+
+Windows PDF printing uses PDFium (Chromium 8179), distributed by bblanchon/pdfium-binaries.
+PDFium and third-party license texts: WebApp/assets/windows-vendor/licenses/PDFium-native-8179.txt

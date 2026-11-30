@@ -46,6 +46,27 @@ internal static class FastPrinter
     [DllImport("gdi32.dll")] private static extern int GetDeviceCaps(IntPtr dc, int index);
     [DllImport("gdi32.dll")] private static extern bool DeleteDC(IntPtr dc);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int MessageBox(IntPtr owner, string text, string title, uint flags);
+    private sealed class ChangeHandle : SafeHandleZeroOrMinusOneIsInvalid
+    {
+        public ChangeHandle() : base(true) { }
+        protected override bool ReleaseHandle() => FindClosePrinterChangeNotification(handle);
+    }
+
+    [DllImport("winspool.drv", SetLastError = true)]
+    private static extern ChangeHandle FindFirstPrinterChangeNotification(PrinterHandle printer, uint filter, uint flags, IntPtr options);
+    [DllImport("winspool.drv")]
+    private static extern bool FindClosePrinterChangeNotification(IntPtr change);
+
+    private static async Task WaitForQueueAsync(ChangeHandle change, bool preparing, CancellationToken stop)
+    {
+        if (change.IsInvalid) { await Task.Delay(1250, stop); return; }
+        using var signal = new EventWaitHandle(false, EventResetMode.AutoReset);
+        signal.SafeWaitHandle = new SafeWaitHandle(change.DangerousGetHandle(), ownsHandle: false);
+        int result = await Task.Run(() => WaitHandle.WaitAny([signal, stop.WaitHandle], 1250), stop);
+        stop.ThrowIfCancellationRequested();
+        if (result == 0 && preparing) await Task.Delay(100, stop);
+    }
+
     private static string Text(IntPtr value) => Marshal.PtrToStringUni(value) ?? "";
     private static PrinterHandle Open(string name, uint access)
     {
@@ -202,8 +223,12 @@ internal static class FastPrinter
                 case 3:
                     EmfPage.Require(n is >= 166 and <= 131072);
                     var next = new byte[n]; input.ReadExactly(next);
-                    if (pageStart >= 0 && !defer && !ignoreModeChanges && !mode.AsSpan().SequenceEqual(next)) throw new LatePageModeException();
-                    mode = next; break;
+                    if (!mode.AsSpan().SequenceEqual(next))
+                    {
+                        if (pageStart >= 0 && !defer && !ignoreModeChanges) throw new LatePageModeException();
+                        mode = next;
+                    }
+                    break;
                 case 15: case 16: case 17: case 18: case 19: case 21:
                     EmfPage.Require(n == 8 && pageStart >= 0);
                     long offset = reader.ReadInt64();
@@ -365,6 +390,7 @@ internal static class FastPrinter
             {
                 ReceiverProgress.At(ReceiverStage.Queue);
                 using var printer = Open(Queue, 8);
+                using var change = FindFirstPrinterChangeNotification(printer, 0x0000ff00, 0, IntPtr.Zero);
                 var jobs = Jobs(printer, owner);
                 var active = jobs.Select(j => j.Key).ToHashSet();
                 delivered.IntersectWith(active);
@@ -393,6 +419,8 @@ internal static class FastPrinter
                     }
                     finally { ReceiverProgress.At(ReceiverStage.Queue); }
                 }
+                await WaitForQueueAsync(change, jobs.Any(j => j.Preparing), stop);
+                continue;
             }
             catch (Win32Exception e) when (e.NativeErrorCode == 1801) { await Task.Delay(15000, stop); }
             catch (Exception e) when (e is not OperationCanceledException) { log(e); }

@@ -1,5 +1,5 @@
 export const createThumbnailCoordinator = ({
-  sidebar, renderThumbnail, mainRenderPending, thumbKey, pageForWrap,
+  sidebar, renderThumbnail, mainRenderPending, thumbKey, pageForWrap, onNear,
   createBitmap, createObjectUrl, revokeObjectUrl, createObserver,
   requestFrame, setTimer, clearTimer, now, maxCacheBytes,
 }) => {
@@ -48,7 +48,12 @@ export const createThumbnailCoordinator = ({
   function setImage(element, key, blob, width, height, preview = false) {
     const image = element.querySelector('img');
     if (!image) return;
-    if (width > 0 && height > 0) image.style.aspectRatio = (width / height).toFixed(4);
+    const page = pageForWrap(element);
+    const w = page?._w1 || width, h = page?._h1 || height;
+    if (w > 0 && h > 0) {
+      image.style.aspectRatio = w + ' / ' + h;
+      delete image.dataset.measuring;
+    }
     const url = createObjectUrl(blob);
     const previous = image.dataset.url;
     image.src = url;
@@ -171,7 +176,7 @@ export const createThumbnailCoordinator = ({
   const observer = createObserver(entries => {
     for (const entry of entries) {
       entry.target._thumbNear = entry.isIntersecting;
-      if (entry.isIntersecting) enqueue(entry.target);
+      if (entry.isIntersecting) { onNear?.(entry.target); enqueue(entry.target); }
       else queue.delete(entry.target);
     }
   }, { root: sidebar, rootMargin: '220px 0px' });

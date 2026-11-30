@@ -40,12 +40,12 @@ internal static class DesktopSpoolProbe
                     await (Task)print.Invoke(null, new object[] { environment, buffer, options, queueName, cancellation.Token, status })!;
                     if (cancelRemaining) throw new Exception("Remaining batch was not canceled");
                 }
-                catch (OperationCanceledException error) when (cancelRemaining && error.Data.Contains("submitted")) { }
+                catch (OperationCanceledException) when (cancelRemaining) { }
                 queue.Refresh();
                 using var jobs = queue.GetPrintJobInfoCollection();
                 var names = jobs.Select(job => job.Name).ToArray();
                 Console.WriteLine("Queue jobs: " + string.Join(" | ", names));
-                if ((cancelRemaining ? names.Length > 1 : names.Length != 2) || names.Any(name => name != title))
+                if ((cancelRemaining ? names.Length > 1 : names.Length != 1) || names.Any(name => name != title))
                     throw new Exception("Unexpected spool job name or page-range count");
                 result = 0;
             }

@@ -11,7 +11,13 @@ const server = http.createServer((req, res) => {
     const file = path.resolve(root, relative);
     if (!file.startsWith(root + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) continue;
     res.setHeader('Content-Type', mime[path.extname(file)] || 'application/octet-stream');
-    fs.createReadStream(file).pipe(res); return;
+    if (relative === 'view.html') {
+      const source = fs.readFileSync(file, 'utf8')
+        .replace('let d = await tryOpenProject(f, pdoc);', 'await window.openGate; let d = await tryOpenProject(f, pdoc);')
+        .replace('const { page, size } = record;', 'if (record.index === 0) await window.firstThumbnailGate; const { page, size } = record;');
+      res.end(source);
+    } else fs.createReadStream(file).pipe(res);
+    return;
   }
   res.writeHead(404); res.end();
 });
@@ -23,6 +29,9 @@ const server = http.createServer((req, res) => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     const errors = []; page.on('pageerror', error => errors.push(error.message));
     await page.addInitScript(() => {
+      localStorage.setItem('pdfEditor.tutorialSeen','1');
+      window.openGate = new Promise(resolve => { window.finishOpening = resolve; });
+      window.firstThumbnailGate = new Promise(resolve => { window.finishThumbnail = resolve; });
       const handlers = new Map(), buffers = new Map();
       window.testMessages = []; window.testSaved = [];
       window.testSaveOutcome = 'cancel';
@@ -51,17 +60,38 @@ const server = http.createServer((req, res) => {
     await page.goto(`http://127.0.0.1:${server.address().port}/view.html?tab=temporary-print-qa`);
     await page.waitForFunction(() => testMessages.some(m => m.type === 'view-ready'));
     await page.locator('#appBootSplash').waitFor({ state: 'hidden' });
-    const pdf = await PDFDocument.create(); pdf.addPage([595, 842]).drawText('Temporary print test');
+    const pdf = await PDFDocument.create();
+    pdf.addPage([595, 842]).drawText('Portrait document');
+    const rotated = pdf.addPage([420, 800]); rotated.setRotation(require('pdf-lib').degrees(90)); rotated.drawText('Rotated document');
+    const cropped = pdf.addPage([600, 600]); cropped.setCropBox(12, 18, 350, 250); cropped.drawText('Cropped document');
     await page.evaluate(bytes => {
       const buffer = new Uint8Array(bytes).buffer;
       testDispatch('sharedbufferreceived', { additionalData: { cmd: 'open-document', name: '인쇄 문서.pdf', docPath: null, requestId: 'open' }, getBuffer: () => buffer });
     }, Array.from(await pdf.save()));
+    const papers = page.locator('.openingThumb .openingPaper');
+    await page.waitForFunction(() => document.querySelectorAll('.openingPaper[data-sized]').length === 3);
+    await papers.nth(1).locator('canvas').waitFor();
+    assert.equal(await papers.first().locator('canvas').count(), 0);
+    const geometry = elements => elements.map(el => { const r = el.getBoundingClientRect(); return [r.width, r.height]; });
+    const before = await papers.evaluateAll(geometry);
+    for (const [i, ratio] of [595/842, 800/420, 350/250].entries())
+      assert.ok(Math.abs(before[i][0] / before[i][1] - ratio) < .003);
+    assert.equal(await papers.first().evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 255, 255)');
+    await page.evaluate(() => finishOpening());
     await page.waitForFunction(() => testMessages.some(m => m.type === 'document-ready' && m.ok));
+    await page.evaluate(() => finishThumbnail());
+    const after = await page.locator('#sidebar .thumb img').evaluateAll(geometry);
+    for (let i = 0; i < 3; i++) for (let axis = 0; axis < 2; axis++)
+      assert.ok(Math.abs(before[i][axis] - after[i][axis]) < 1, JSON.stringify({before, after}));
     if (await page.locator('.tutorialClose').isVisible()) await page.locator('.tutorialClose').click();
     const command = data => page.evaluate(data => testDispatch('message', { data }), data);
     const prompt = async (id, temporaryPrint = true) => {
-      await command({ cmd: 'confirm-close', requestId: id, title: 'QA', temporaryPrint });
+      await command({ cmd: 'confirm-close', requestId: id, title: '인쇄 문서.pdf', folder: temporaryPrint ? null : 'QA/원본', temporaryPrint, canSaveInPlace: true });
       await page.locator('#closeDocOverlay').waitFor({ state: 'visible' });
+      assert.equal(await page.locator('#closeDocTitle').innerText(), '인쇄 문서.pdf');
+      assert.equal(await page.locator('#closeDocFolder').isVisible(), !temporaryPrint);
+      const dialog = await page.locator('#closeDocOverlay .dialog').boundingBox();
+      assert.ok(dialog.y > (await page.viewportSize()).height / 2);
       for (const button of ['closeDocSave', 'closeDocSaveAs', 'closeDocOk', 'closeDocCancel'])
         assert.ok(await page.locator('#' + button).isVisible());
     };
@@ -73,6 +103,11 @@ const server = http.createServer((req, res) => {
     await page.screenshot({ path: path.join(output, 'unsaved-print-close.png') });
     await page.keyboard.press('Escape');
     assert.equal((await result('close-confirmed', 'cancel')).choice, 'cancel');
+    await prompt('switch-tab', false);
+    await command({ cmd: 'dismiss-close-confirmation', requestId: 'unrelated' });
+    assert.ok(await page.locator('#closeDocOverlay').isVisible());
+    await command({ cmd: 'dismiss-close-confirmation', requestId: 'switch-tab' });
+    assert.equal((await result('close-confirmed', 'switch-tab')).choice, 'cancel');
     await prompt('discard'); await page.locator('#closeDocOk').click();
     assert.equal((await result('close-confirmed', 'discard')).choice, 'discard');
     await prompt('save'); await page.locator('#closeDocSave').click();
@@ -102,7 +137,7 @@ const server = http.createServer((req, res) => {
     }
     const saved = await page.evaluate(() => testSaved);
     assert.equal(saved.length, 2);
-    for (const bytes of saved) assert.equal((await PDFDocument.load(new Uint8Array(bytes))).getPageCount(), 1);
+    for (const bytes of saved) assert.equal((await PDFDocument.load(new Uint8Array(bytes))).getPageCount(), 3);
     assert.equal(await page.evaluate(() => testMessages.filter(m => m.type === 'save-put').length), 6);
     assert.deepEqual(errors, []);
     console.log('Desktop print UI: save/discard/cancel, canceled/failed/successful save completion, valid PDF bytes, ordinary close regression passed');

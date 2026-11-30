@@ -1,6 +1,6 @@
 import { createTextOverlayLayout } from './rendering/text-overlay-layout.js';
 import { resizeObjectBox, objectReflectionMatrix, originalResizeMatrix } from './core/object-resize.js';
-import { startOpeningReader } from './ui/editor/opening-reader.js';
+import { startOpeningReader, startOpeningThumbnails } from './ui/editor/opening-reader.js';
 import { prepareMarkedRestoration } from './features/recovery/marked-page-filter.js';
 import { INK_BRUSHES, createInkObject, inkGeometry, inkSvgPath } from './core/ink.js';
 import { fragmentStroke, fragmentStrokeBounds, applyFragmentStrokes, cropFragmentStrokes, maskEmbeddedFragment, replacePdfObjectForm, drawEraserTip, eraserBounds, eraseCanvasStroke, replacePdfObjectBitmap } from './features/overlay-editor/object-eraser.js';
@@ -88,7 +88,7 @@ import { originalPrintBytes, copyOutputPages, embedResizedOutputPages, canvasIma
 import { createParallelPrintFeature } from './features/print-export/parallel-print.js';
 import { PRINT_RASTER_WORKER_SOURCE } from './workers/print-raster-worker.js?source';
 import { createPrintExportFeature } from './features/print-export/print-export.js';
-import { makePdfPrintCopy, withPrintTitle, printPaperSizes, printPaperSize, addPrintMediaRun, alignPrinterMedia, printFeedRuns, printBatches, submitPrintBatches, grayscaleCanvas } from './features/print-export/pdf-print-copy.js';
+import { makePdfPrintCopy, fitPrintContent, unrotatePrintableSheet, withPrintTitle, printPaperSizes, printPaperSize, addPrintMediaRun, alignPrinterMedia, printBatches, submitPrintBatches, grayscaleCanvas } from './features/print-export/pdf-print-copy.js';
 import { createEditorSecurity } from './features/document-tools/editor-security.js';
 import { createSearchViewFeature } from './features/search-view/search-view.js';
 import { createOverlayEditorFeature } from './features/overlay-editor/overlay-editor.js';
@@ -935,10 +935,13 @@ function switchDoc(d) {
   renderTabs();
   scheduleAutosave();
 }
-let closeDocResolve = null;
-function confirmCloseMessage(message, canSaveInPlace = desktopViewMode ? desktopCanSaveInPlace : !!editorStore.fileHandle) {
+let closeDocResolve = null, desktopCloseRequest = null;
+function confirmCloseMessage(message, canSaveInPlace = desktopViewMode ? desktopCanSaveInPlace : !!editorStore.fileHandle, fileName = '', folder = '') {
   if (closeDocResolve) return Promise.resolve('cancel');
   const pending = new Promise(resolve => { closeDocResolve = resolve; });
+  $('closeDocTitle').textContent = fileName || uiText('문서 닫기');
+  $('closeDocFolder').textContent = folder || '';
+  $('closeDocFolder').hidden = !folder;
   $('closeDocMessage').textContent = message;
   $('closeDocSave').hidden = !canSaveInPlace;
   $('closeDocSaveAs').classList.toggle('primary', !canSaveInPlace);
@@ -1000,7 +1003,7 @@ async function closeDoc(d, ev) {
     closingEditedDocument = d;
     try {
       if (editorStore.activeDocument !== d) switchDoc(d);
-      const choice = await confirmCloseMessage('"' + d.name + '"\n' + uiText('변경 사항을 저장하시겠습니까?'));
+      const choice = await confirmCloseMessage(uiText('변경 사항을 저장하시겠습니까?'), undefined, documentTabFileName(d));
       if (choice === 'cancel' || editorStore.activeDocument !== d) return false;
       if (choice !== 'discard') {
         const as = choice === 'save-as';
@@ -1839,7 +1842,7 @@ async function openFiles(files, append) {
       return true;
     }
   }
-  let openedAny = false, openingReader = null;
+  let openedAny = false, openingReader = null, openingThumbs = null, openingSource = null;
   displayPainter.warmup();
   spin(true, 'PDF 여는 중...');
   try {
@@ -1877,14 +1880,22 @@ async function openFiles(files, append) {
           const id = ++srcSeq;
           const source = { bytes: new Uint8Array(await f.arrayBuffer()), name: f.name };
           let preview;
-          if (!first && source.bytes.length >= 2 * 1024 * 1024 && source.bytes.length <= 128 * 1024 * 1024) {
+          if (!first && (desktopViewMode || source.bytes.length >= 2 * 1024 * 1024) && source.bytes.length <= 128 * 1024 * 1024) {
             preview = displayPainter.primeSource(id, source, openingRasterSize);
             primedId = id;
           }
           const openedPdf = await openPdfBytesInteractive(source.bytes, f.name);
           const bytes = openedPdf.bytes, pdoc = openedPdf.pdoc;  
-          if (desktopViewMode && !editorStore.activeDocument && !openedPdf.openedWithPassword && bytes.length >= 2 * 1024 * 1024)
+          if (desktopViewMode && !editorStore.activeDocument && !openedPdf.openedWithPassword)
             openingReader = startOpeningReader(viewer, pdoc, preview, uiText);
+          if (desktopViewMode && !editorStore.activeDocument && !backgroundPreviewPaused && !sidebar.classList.contains('hidden')) {
+            openingSource = pdoc;
+            openingThumbs = startOpeningThumbnails(sidebar, pdoc, number => {
+              openingReader ??= startOpeningReader(viewer, pdoc, preview, uiText);
+              openingReader.show(number);
+            }, preview && !pdoc.isPureXfa && !openedPdf.openedWithPassword
+              ? pdoc.getFieldObjects().then(fields => fields ? null : preview, () => null) : null);
+          }
           let d = await tryOpenProject(f, pdoc);
           if (!d) d = await tryOpenMarked(f, pdoc, bytes);  
           if (d) restored++;
@@ -1899,7 +1910,7 @@ async function openFiles(files, append) {
             d.srcIds.push(id);
             d.pages.push(...documentModel.createSourcePages(id, pdoc.numPages));
             if (!openedPdf.openedWithPassword) rememberDesktopFile(d, plainSource, bytes);
-            if (!first && !locked && !openedPdf.openedWithPassword && bytes.length >= 2 * 1024 * 1024) {
+            if (!first && !locked && !openedPdf.openedWithPassword && (preview || bytes.length >= 2 * 1024 * 1024)) {
               openingPage = d.pages[0];
               openingRaster = preview;
             }
@@ -1921,6 +1932,21 @@ async function openFiles(files, append) {
         const target = Math.min(reading?.number || 1, first.pages.length);
         if (target > 1) first.currentPage = target - 1;
         switchDoc(first);
+        if (openingThumbs && !first.pages.some(page => sources.get(page.src)?.doc === openingSource)) {
+          openingThumbs?.finish();
+          openingThumbs = null;
+        }
+        openingThumbs?.finish(({ index, size, blob }) => {
+          const page = first.pages[index];
+          if (editorStore.activeDocument !== first || !page || page.idx !== index ||
+              sources.get(page.src)?.doc !== openingSource || page.rot || page.blank || page.resize || page.crop || page.texts?.length) return;
+          const tile = sidebar.querySelector('.thumb[data-k="' + index + '"]');
+          if (!tile || tile.dataset.rendered) return;
+          page._w1 = size.width; page._h1 = size.height;
+          applyThumbGeometry(tile, page);
+          if (blob) setThumbImage(tile, thumbKey(page), blob, size.width, size.height, true);
+        });
+        openingThumbs = null;
         if (target > 1) gotoPage(target, {restore: false});
         if (reading?.canvas && reading.number === target) {
           const wrap = document.getElementById('pg' + (target - 1));
@@ -1939,7 +1965,7 @@ async function openFiles(files, append) {
   } catch (e) {
     console.error(e);
     toast('열기 실패: ' + (e.message || e).toString().slice(0, 80), 4000);
-  } finally { openingReader?.finish(); spin(false); }
+  } finally { openingThumbs?.finish(); openingReader?.finish(); spin(false); }
 }
 
 function setButtons(on) {
@@ -2073,6 +2099,20 @@ function pdfPageInUse(p) {
   }
   return false;
 }
+function applyThumbGeometry(tile, page) {
+  const image = tile?.querySelector('img');
+  if (!image || !page?._w1 || !page._h1) return;
+  image.style.aspectRatio = page._w1 + ' / ' + page._h1;
+  delete image.dataset.measuring;
+}
+function measureVisibleThumb(tile) {
+  const index = +tile.dataset.k, page = editorStore.pages[index];
+  if (!page) return;
+  if (page._w1 && page._h1) { applyThumbGeometry(tile, page); return; }
+  getViewport(page, 1).then(() => {
+    if (tile.isConnected && +tile.dataset.k === index && editorStore.pages[index] === page) applyThumbGeometry(tile, page);
+  }).catch(() => {});
+}
 pageLifecycle = createPageLifecycle({
   getSource: sourceId => sources.get(sourceId),
   isPageInUse: pdfPageInUse,
@@ -2080,9 +2120,7 @@ pageLifecycle = createPageLifecycle({
   getViewport: (pageModel, scale) => getViewport(pageModel, scale),
   updateAspectRatio: (index, pageModel) => {
     const thumb = sidebar.querySelector('.thumb[data-k="' + index + '"]');
-    const image = thumb && thumb.querySelector('img');
-    if (image && !thumb.dataset.rendered && pageModel._w1 && pageModel._h1)
-      image.style.aspectRatio = (pageModel._w1 / pageModel._h1).toFixed(4);
+    applyThumbGeometry(thumb, pageModel);
   },
   shouldRefit: pageModel => editorStore.fitWidth && viewMode === 'scroll' &&
     fitBasisDoc === editorStore.activeDocument && performance.now() - fitBasisT < 8000 &&
@@ -2139,6 +2177,7 @@ function markCurrentThumb() {
 const thumbnailCoordinator = createThumbnailCoordinator({
   sidebar,
   renderThumbnail: (element, cachedOnly) => renderThumbCanvas(element, cachedOnly),
+  onNear: measureVisibleThumb,
   mainRenderPending: () => printPreparing || rasterPreparing || performance.now() < deferThumbnailsUntil || renderCoordinator.busy || renderCoordinator.size > 0,
   thumbKey,
   pageForWrap: wrap => editorStore.pages[+wrap.dataset.k],
@@ -2299,9 +2338,8 @@ async function renderPageCanvas(wrap) {
 function openingRasterSize(width, height) {
   const fit = Math.min((viewer.clientWidth - 24) / width, (viewer.clientHeight - 52) / height);
   const zoom = Math.min(50, Math.max(.25, fit));
-  const quality = readingQuality(width, height, zoom, window.devicePixelRatio);
-  const scale = fit > 0 && viewMode !== 'double' ? zoom * quality.renderDpr : 512 / Math.max(width, height);
-  const bounded = Math.min(scale, 4096 / Math.max(width, height), Math.sqrt(4000000 / (width * height)));
+  const scale = fit > 0 && viewMode !== 'double' ? zoom * Math.min(1.5, window.devicePixelRatio || 1) : 512 / Math.max(width, height);
+  const bounded = Math.min(scale, 1100 / Math.max(width, height));
   return { width: Math.max(1, Math.round(width * bounded)), height: Math.max(1, Math.round(height * bounded)) };
 }
 
@@ -4138,7 +4176,9 @@ function rebuildAll() {
     }
     if (!t.dataset.rendered) {
       const w1 = p._w1 || est.w, h1 = p._h1 || est.h;
-      im.style.aspectRatio = (w1 / h1).toFixed(4);
+      im.style.aspectRatio = w1 + ' / ' + h1;
+      im.toggleAttribute('data-measuring', !p._w1 || !p._h1);
+      if (t._thumbNear) measureVisibleThumb(t);
     }
     if (t.dataset.rendered && t._thumbNear) enqueueThumb(t);  
   });
@@ -7523,6 +7563,18 @@ async function orientedList(idxs, orient) {
   return printExportFeature.orient(editorStore.pages, idxs, orient);
 }
 
+const printSheetRequests = new Map();
+function printableSheet(printer, width, height) {
+  const key = JSON.stringify([printer, width, height]);
+  if (!printSheetRequests.has(key)) {
+    const request = desktopOutput.printableSheet(printer, width, height).then(sheet => sheet || {
+      width, height, x: 0, top: 0, usableWidth: width, usableHeight: height,
+    }).catch(error => { printSheetRequests.delete(key); throw error; });
+    printSheetRequests.set(key, request);
+  }
+  return printSheetRequests.get(key);
+}
+
 const printDialog = createPrintDialogController({
   printPaperSizes,
   getElement: id => domRefs.has(id) ? $(id) : null, readPreferences: () => settings.get('printOptions'),
@@ -7530,20 +7582,33 @@ const printDialog = createPrintDialogController({
   getDocument: () => editorStore.activeDocument, getIndexes: getPrintIdxs,
   hasSelection: () => editorStore.selectedPages.size > 0, isLocked: activeDocLocked,
   notify: toast, text: uiText,
-  getPrinters: desktopViewMode ? () => desktopOutput.printers() : null,
+  getPrinters: desktopViewMode ? () => { printSheetRequests.clear(); return desktopOutput.printers(); } : null,
   renderPreview: async ({ pageIndex, orientation, canvas, box, zoom }) => {
     const [page] = await orientedList([pageIndex], orientation);
     const viewport = await getViewport(page, 1), style = getComputedStyle(box);
     const availableWidth = Math.max(1, box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight));
     const availableHeight = Math.max(1, box.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom));
     const paperOrientation = orientation === 'auto' ? (viewport.width > viewport.height ? 'landscape' : 'portrait') : orientation;
-    const [sheetWidth, sheetHeight] = (desktopViewMode && printPaperSize($('prPaper').value, paperOrientation)) || [viewport.width, viewport.height];
-    const fit = Math.min(sheetWidth / viewport.width, sheetHeight / viewport.height);
+    const fixed = desktopViewMode && printPaperSize($('prPaper').value, paperOrientation);
+    const [width, height] = fixed || [viewport.width, viewport.height];
+    const printer = desktopViewMode && $('prPrinter').selectedOptions[0];
+    let sheet = { width, height, x: 0, top: 0, usableWidth: width, usableHeight: height };
+    if (fixed && printer?.value && printer.dataset.pdf !== 'true') {
+      let turn = false;
+      if (orientation === 'auto' && pageIndex !== getPrintIdxs()[0]) {
+        const first = await getViewport(editorStore.pages[getPrintIdxs()[0]], 1);
+        turn = (first.width > first.height) !== (width > height);
+      }
+      sheet = turn ? unrotatePrintableSheet(await printableSheet(printer.value, height, width), height > width)
+        : await printableSheet(printer.value, width, height);
+    }
+    const sheetWidth = sheet.width, sheetHeight = sheet.height;
+    const fit = fitPrintContent(viewport.width, viewport.height, sheet);
     const scale = Math.min(availableWidth / sheetWidth, availableHeight / sheetHeight) * zoom;
     const dpr = Math.min(2, window.devicePixelRatio || 1, 6000 / (Math.max(sheetWidth, sheetHeight) * scale));
     const content = desktopViewMode && $('prPaper').value !== 'auto' ? document.createElement('canvas') : canvas;
     try {
-      await displayPainter.paintPage(page, content, scale * fit, dpr);
+      await displayPainter.paintPage(page, content, scale * fit.scale, dpr);
       await outputOverlayRenderer.prepareImages(page);
       await drawOutputObjects(page, content, viewport.width);
       if (desktopViewMode && $('prColor').value === 'mono') grayscaleCanvas(content);
@@ -7553,7 +7618,7 @@ const printDialog = createPrintDialogController({
         const ctx = canvas.getContext('2d');
         ctx.fillStyle = '#fff';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(content, (canvas.width - content.width) / 2, (canvas.height - content.height) / 2);
+        ctx.drawImage(content, fit.x * scale * dpr, fit.top * scale * dpr);
       }
       return { width: sheetWidth * scale, height: sheetHeight * scale };
     } finally { if (content !== canvas) content.width = content.height = 0; }
@@ -7638,51 +7703,44 @@ $('prOk').onclick = async () => {
   printPreparing = true;
   clearTimeout(thumbPrepassT); thumbnailWorkerController.shutdown(); displayPainter.shutdown();
   const abort = new AbortController(); let preparationLease = false;
-  let canCancel = true;
+  let canCancel = true, streamId;
+  const cancelStream = () => { if (streamId) desktopOutput.cancelPrint(streamId); };
+  abort.signal.addEventListener('abort', cancelStream, { once: true });
   const cancelPreparation = event => {
     if (desktopViewMode && canCancel && event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); abort.abort(); spin(true, uiText('인쇄 취소 중…')); }
   };
   window.addEventListener('keydown', cancelPreparation, true);
   try {
     if (desktopViewMode) { await desktopOutput.resources('begin'); preparationLease = true; abort.signal.throwIfAborted(); }
-    let list = await orientedList(idxs, orient);
     if (desktopViewMode) {
       const copies = Number($('prCopies').value);
       const pdfPrinter = $('prPrinter').selectedOptions[0]?.dataset.pdf === 'true';
       const monochromePdf = pdfPrinter && $('prColor').value === 'mono';
-      const pageSizes = [];
-      let mediaRuns = [];
-      const collectSizes = ((paper === 'auto' || orient === 'auto') && !pdfPrinter) || mode === 'image' || monochromePdf;
-      for (const page of collectSizes ? list : list.slice(0, 1)) {
-        abort.signal.throwIfAborted();
-        const { width, height } = await getViewport(page, 1);
-        pageSizes.push({ width, height });
-        if (!pdfPrinter && (paper === 'auto' || orient === 'auto')) {
-          const sheet = printPaperSize(paper, width > height ? 'landscape' : 'portrait') || [width, height];
-          addPrintMediaRun(mediaRuns, pageSizes.length, ...sheet);
-        }
-      }
-      const firstViewport = pageSizes[0];
-      const orientation = orient === 'auto' ? (firstViewport.width > firstViewport.height ? 'landscape' : 'portrait') : orient;
-      const fitWithin = printPaperSize(paper, orientation);
-      if (!mediaRuns.length && fitWithin) mediaRuns.push({ first: 1, last: list.length, width: fitWithin[0], height: fitWithin[1] });
       const raster = mode === 'image' || monochromePdf;
       const duplex = $('prDuplex').value, color = $('prColor').value, printer = $('prPrinter').value;
-      const whole = { first: 1, last: list.length, copy: 0 };
-      const readyPdf = !raster && originalPrintBytes(list, id => sources.get(id));
-      const pipeline = !pdfPrinter && list.length > 1 && !readyPdf;
-      const firstSheet = mediaRuns.find(run => run.width !== run.height);
-      const feedLandscape = firstSheet ? firstSheet.width > firstSheet.height : false;
-      const batches = pipeline ? printBatches(orient === 'auto' ? printFeedRuns(mediaRuns) : mediaRuns, duplex, copies) : [whole];
+      const whole = { first: 1, last: idxs.length, copy: 0 };
+      const batches = pdfPrinter ? [whole] : printBatches([whole], duplex, copies);
+      if (!pdfPrinter) streamId = crypto.randomUUID();
+      let feedLandscape;
       async function prepare({ first, last }, signal) {
-        const pages = first === 1 && last === list.length ? list : list.slice(first - 1, last);
-        const sizes = pageSizes.slice(first - 1, last);
-        let runs = mediaRuns.filter(run => run.first <= last && run.last >= first).map(run => ({
-          ...run, first: Math.max(run.first, first) - first + 1, last: Math.min(run.last, last) - first + 1,
-        }));
+        const pages = await orientedList(idxs.slice(first - 1, last), orient);
+        const sizes = [], runsByPage = [];
+        for (const page of pages) {
+          signal.throwIfAborted();
+          const { width, height } = await getViewport(page, 1);
+          sizes.push({ width, height });
+          const orientation = orient === 'auto' ? (width > height ? 'landscape' : 'portrait') : orient;
+          const sheet = printPaperSize(paper, orientation) || [width, height];
+          addPrintMediaRun(runsByPage, sizes.length, ...sheet);
+        }
+        let runs = runsByPage;
+        const firstSheet = runs.find(run => run.width !== run.height);
+        if (feedLandscape === undefined && firstSheet) feedLandscape = firstSheet.width > firstSheet.height;
+        const fitPhysical = !pdfPrinter && paper !== 'auto';
+        const rasterSheet = pdfPrinter && paper !== 'auto' ? [runs[0].width, runs[0].height] : null;
         let bytes;
         const onProgress = done => {
-          if (!signal.aborted) spin(true, preparing + ' · ' + (first - 1 + done) + ' / ' + list.length);
+          if (!signal.aborted) spin(true, preparing + ' · ' + (first - 1 + done) + ' / ' + idxs.length);
         };
         if (raster) {
           let workerCompatible = typeof Worker === 'function' && typeof OffscreenCanvas === 'function';
@@ -7693,13 +7751,13 @@ $('prOk').onclick = async () => {
           if (workerCompatible) {
             const prepared = await buildPrintPdf(pages);
             const result = await parallelPrint.buildPdf(prepared, sizes, {
-              fitWithin, autoRotateFit: orient === 'auto', name, monochrome: monochromePdf, onProgress, signal: signal,
+              fitWithin: rasterSheet, autoRotateFit: orient === 'auto', name, monochrome: monochromePdf, onProgress, signal: signal,
             });
             bytes = result.bytes;
             console.info('[DaydayPDF print]', JSON.stringify(result.stats));
           } else {
             ({ bytes } = await rasterOutput.buildPdf(pages, {
-              scale: 300 / 72, type: 'image/jpeg', quality: .9, fitWithin, autoRotateFit: orient === 'auto', signal: signal, name,
+              scale: 300 / 72, type: 'image/jpeg', quality: .9, fitWithin: rasterSheet, autoRotateFit: orient === 'auto', signal: signal, name,
               maxEdge: 6000, maxPixels: 16000000,
               transformCanvas: monochromePdf ? grayscaleCanvas : null,
               onProgress: (done, total) => { if (signal.aborted) throw new DOMException('인쇄 준비를 취소했습니다.', 'AbortError'); onProgress(done, total); },
@@ -7714,20 +7772,30 @@ $('prOk').onclick = async () => {
           ({ bytes, mediaRuns: runs } = await alignPrinterMedia(PDFLib, bytes, runs, signal, feedLandscape));
           signal.throwIfAborted();
         }
+        if (fitPhysical) {
+          const sheets = await Promise.all(runs.map(async run => ({
+            last: run.last, sheet: await printableSheet(printer, run.width, run.height),
+          })));
+          bytes = await makePdfPrintCopy(PDFLib, bytes, { copies: 1, name, signal, sheets, flattenAnnotations: flattenPrintAnnotations });
+          runs = runs.map((run, i) => ({ ...run, width: sheets[i].sheet.width, height: sheets[i].sheet.height }));
+        }
         return { bytes, runs };
       }
       const result = await submitPrintBatches(batches, prepare, ({ bytes, runs }, batch, signal) => desktopOutput.print(bytes, {
-        printer, copies: pdfPrinter || pipeline ? 1 : copies, name, color, duplex,
+        printer, copies: pdfPrinter ? 1 : copies, name, color, duplex,
+        ...(streamId && { streamId, streamFirst: batch.copy * idxs.length + batch.first, pagesPerCopy: idxs.length }),
         mediaRuns: runs, pageCount: batch.last - batch.first + 1, paper,
       }, { signal, onProgress: status => {
         if (signal.aborted) return;
-        canCancel = pipeline || status.canCancel;
-        spin(true, uiText(status.message) + (pipeline ? ' · ' + batch.first + '–' + batch.last + ' / ' + list.length : ''));
+        canCancel = !pdfPrinter || status.canCancel;
+        spin(true, uiText(status.message) + (!pdfPrinter ? ' · ' + batch.first + '–' + batch.last + ' / ' + idxs.length : ''));
       } }), abort.signal);
+      if (result.ok) streamId = undefined;
       if (result.canceled) { toast(result.submitted ? '남은 인쇄를 취소했습니다. 전송된 작업은 대기열에서 확인하세요.' : '인쇄를 취소했습니다.'); return; }
       if (result.ok) toast(result.openedPdf ? '인쇄한 PDF를 새 탭으로 열었습니다.' : result.savedPdf ? 'PDF를 저장했습니다.' : '프린터로 보냈습니다.');
       return;
     }
+    const list = await orientedList(idxs, orient);
     const fr = $('printFrame');
     if (mode === 'image') {
       await printImagesInFrame(fr, await renderImages(list, 2), orient);
@@ -7747,6 +7815,8 @@ $('prOk').onclick = async () => {
     else { console.error(e); toast('인쇄 실패: ' + (e.message || e).toString().slice(0, 80), 4000); }
   }
   finally {
+    cancelStream();
+    abort.signal.removeEventListener('abort', cancelStream);
     window.removeEventListener('keydown', cancelPreparation, true);
     if (preparationLease) await desktopOutput.resources('end').catch(() => {});
     printPreparing = false; scheduleThumbPrepass();
@@ -13349,12 +13419,16 @@ function handleDesktopHostCommand(message) {
     desktopHost.send({ type: 'requestClose', apiVersion: 4 });
   } else if (message.cmd === 'confirm-close') {
     const requestId = String(message.requestId || '');
-    const prompt = message.title ? '"' + message.title + '"\n' + uiText('변경 사항을 저장하시겠습니까?') +
+    const prompt = message.title ? uiText('변경 사항을 저장하시겠습니까?') +
       (message.temporaryPrint ? '\n' + uiText('저장하지 않고 닫으면 임시 인쇄 파일이 삭제됩니다.') : '') :
       String(message.message || uiText('변경 사항을 저장하시겠습니까?'));
-    confirmCloseMessage(prompt, message.canSaveInPlace ?? desktopCanSaveInPlace).then(choice => desktopHost.send({
-      type: 'close-confirmed', apiVersion: 4, requestId, choice, confirmed: choice === 'discard',
-    }));
+    desktopCloseRequest = requestId;
+    confirmCloseMessage(prompt, message.canSaveInPlace ?? desktopCanSaveInPlace, message.title, message.folder).then(choice => {
+      if (desktopCloseRequest === requestId) desktopCloseRequest = null;
+      desktopHost.send({ type: 'close-confirmed', apiVersion: 4, requestId, choice, confirmed: choice === 'discard' });
+    });
+  } else if (message.cmd === 'dismiss-close-confirmation' && message.requestId === desktopCloseRequest) {
+    finishCloseDocConfirm('cancel');
   } else if (message.cmd === 'save-for-close') {
     saveDesktop(message.saveAs === true, { onComplete: ok => desktopHost.send({
       type: 'save-for-close-result', apiVersion: 4, requestId: message.requestId, ok,

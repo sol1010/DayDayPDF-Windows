@@ -50,6 +50,7 @@ const server = http.createServer((req, res) => {
      if(message.type==='view-ready')reply({cmd:'dismiss-boot-splash'});
      if(message.type==='output-resources')reply({cmd:'output-result',requestId:message.requestId,ok:true});
      if(message.type==='output-printers')reply({cmd:'output-result',requestId:message.requestId,ok:true,printers:window.qaPrinters||[{name:'QA PDF',isDefault:true,isPdf:true},{name:'QA physical sink',isPdf:false}]});
+     if(message.type==='output-sheet')reply({cmd:'output-result',requestId:message.requestId,ok:true,sheet:{width:message.width,height:message.height,x:12,top:12,usableWidth:message.width-24,usableHeight:message.height-24}});
      if(message.type==='output-put'){
       if(message.size>512*1024*1024)throw Error('Native transfer limit exceeded');
       const buffer=new ArrayBuffer(message.size);buffers.set(message.requestId,{buffer,options:message});
@@ -79,6 +80,9 @@ const server = http.createServer((req, res) => {
    const parts=await page.evaluate(index=>testOutputs.slice(index).map(p=>({bytes:Array.from(p.bytes),options:p.options})),index);
    assert.deepEqual(parts.map(p=>p.options.pageCount), index===0?[30]:[1,8,8,8,5]);
    if(index===1){
+    assert.equal(new Set(parts.map(p=>p.options.streamId)).size,1);
+    assert.match(parts[0].options.streamId,/^[a-f0-9-]{36}$/i);
+    assert.deepEqual(parts.map(p=>p.options.streamFirst),[1,2,10,18,26]);
     const timeline=await page.evaluate(()=>testTimeline);
     const prepared=timeline.findIndex(e=>e[0]==='prepare'&&e[1]===2);
     const ack=timeline.findIndex(e=>e[0]==='ack'&&e[1]===1);
@@ -114,6 +118,22 @@ const server = http.createServer((req, res) => {
    fs.writeFileSync(path.join(output,'print-'+index+'.pdf'),data);
    results.push({printer,originalBytes:bytes.length,printBytes:data.length,pages:doc.getPageCount(),batches:parts.map(p=>p.options.pageCount),images});
   }
+  await page.keyboard.press('Control+p');
+  await page.waitForFunction(()=>!document.querySelector('#prPrinter').disabled);
+  await page.locator('#prPrinter').selectOption('QA physical sink');
+  await page.locator('#prMode').selectOption('image');
+  await page.locator('#prRange').selectOption('custom');
+  await page.locator('#prCustom').fill('2-4');
+  await page.locator('#prCopies').fill('2');
+  await page.locator('#prDuplex').selectOption('long');
+  await page.locator('#prPaper').selectOption('auto');
+  const before = await page.evaluate(()=>testOutputs.length);
+  await page.locator('#prOk').click();
+  await page.waitForFunction(()=>testMessages.filter(m=>m.type==='output-resources'&&m.action==='end').length===3,null,{timeout:90000});
+  const imageJob = await page.evaluate(n=>testOutputs.slice(n).map(p=>p.options),before);
+  assert.deepEqual(imageJob.map(p=>[p.streamFirst,p.pageCount]),[[1,2],[3,1],[4,3]]);
+  assert.equal(new Set(imageJob.map(p=>p.streamId)).size,1);
+  assert.ok(imageJob.every(p=>p.copies===2&&p.duplex==='long'&&p.pagesPerCopy===3&&p.paper==='auto'));
   await page.evaluate(()=>{window.qaPrinters=[{name:'QA PDF',isDefault:true,isPdf:true}];});
   await page.keyboard.press('Control+p');
   await page.waitForFunction(()=>!document.querySelector('#prPrinter').disabled);
@@ -128,6 +148,6 @@ const server = http.createServer((req, res) => {
   await page.locator('#prCancel').click();
   assert.deepEqual(errors,[]);fs.writeFileSync(path.join(output,'results.json'),JSON.stringify(results,null,2));
   await page.screenshot({path:path.join(output,'30-pages-pc.png')});
-  console.log('PASS 30-page desktop print UI: 60 collated PDF pages, 30 resized physical-printer pages, exact shared-buffer handoff, one shared image.');
+  console.log('PASS 30-page desktop print UI: 60 collated PDF pages, 30 resized physical-printer pages, one physical stream, overlapping preparation, and two duplex image-mode copies in one stream.');
  } finally {await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>server.close());

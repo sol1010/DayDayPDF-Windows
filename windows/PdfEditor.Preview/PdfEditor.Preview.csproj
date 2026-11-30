@@ -29,6 +29,7 @@
 
   <ItemGroup>
     <Compile Include="..\Shared\PrintInbox.cs" Link="PrintInbox.cs" />
+    <PackageReference Include="bblanchon.PDFium.Win32" Version="160.0.8179" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4078.44" />
   </ItemGroup>
 

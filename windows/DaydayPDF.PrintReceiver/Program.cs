@@ -125,11 +125,34 @@ internal static class Program
 
     private static void OpenInEditor(string path)
     {
+        if (ForwardToOpenEditor(path, PrintInbox.EditorPipeName)) return;
         string executable = Path.Combine(Path.GetDirectoryName(Environment.ProcessPath)!, "DaydayPDF.exe");
         if (!File.Exists(executable)) throw new FileNotFoundException("DaydayPDF 실행 파일을 찾지 못했습니다.");
         var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true };
         start.ArgumentList.Add("--open"); start.ArgumentList.Add(path);
         Process.Start(start)?.Dispose();
+    }
+
+    internal static bool ForwardToOpenEditor(string path, string pipeName)
+    {
+        using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        try
+        {
+            pipe.Connect(0);
+            using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true);
+            writer.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { Action = "open", Files = new[] { path } }));
+            writer.Flush();
+        }
+        catch (Exception e) when (e is IOException or TimeoutException or UnauthorizedAccessException) { return false; }
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            using var reply = new StreamReader(pipe, Encoding.UTF8, leaveOpen: true);
+            reply.ReadLineAsync(timeout.Token).AsTask().GetAwaiter().GetResult();
+        }
+        catch (Exception e) when (e is IOException or OperationCanceledException) { }
+        return true;
     }
 
     private static void Log(Exception error)

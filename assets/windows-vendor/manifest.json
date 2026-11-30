@@ -62,6 +62,11 @@
       "sha256": "811804cc0ce832deca80edd7da35bed7c695749a4851eef5554ff136368fc570"
     },
     {
+      "path": "licenses/PDFium-native-8179.txt",
+      "bytes": 135375,
+      "sha256": "32e482de09fc87fab4da162254a98ce12b676e6f844ac8aafef82a209f2cc686"
+    },
+    {
       "path": "pdf-lib/1.17.1/LICENSE.md",
       "bytes": 1070,
       "sha256": "f2c9fc00fdb66eb99ac156ba52d734af66d8d309f65753ae809ad34ee2883bcb"

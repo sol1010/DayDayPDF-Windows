@@ -53,6 +53,8 @@ namespace DaydayPDF.PrintReceiver
                 return ReceiverSupervisor.Worker(token, int.Parse(pid), uint.Parse(job));
             if (!string.IsNullOrEmpty(PrintInbox.UserKey)) return ReceiverSupervisor.Run();
 
+            if (args is ["--editor-delivery"]) { ConversionChecks.CheckEditorDelivery().GetAwaiter().GetResult(); return 0; }
+
             if (args is ["--replay-spool", var spool, var mode, var pdf])
             {
                 ConversionChecks.Replay(spool, mode, pdf);

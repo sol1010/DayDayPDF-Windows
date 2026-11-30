@@ -280,7 +280,7 @@
                                             Height="30"
                                             Margin="0,4,0,0"
                                             Padding="12,0,5,0"
-                                            Background="Transparent"
+                                            Background="{DynamicResource ChromeBackgroundBrush}"
                                             BorderBrush="{DynamicResource ChromeBorderBrush}"
                                             BorderThickness="0"
                                             CornerRadius="0"
@@ -313,6 +313,7 @@
                                                      Visibility="Collapsed" />
                                             <TextBlock x:Name="TabTitle"
                                                        Grid.Column="1"
+                                                       Background="{Binding Background, ElementName=TabSurface}"
                                                        VerticalAlignment="Center"
                                                        Foreground="{DynamicResource ChromeTextBrush}"
                                                        FontFamily="Segoe UI"
