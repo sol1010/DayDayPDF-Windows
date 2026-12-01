@@ -292,8 +292,9 @@
   .origGhost.ann { border-style: dashed; border-color: rgba(230,160,50,.4); }
   .origGhost.ann.hov { border-color: rgba(230,160,50,.85); background: rgba(230,160,50,.08); }
    
-  body.origMode .obj:not(.sel) { outline: 1px solid rgba(128,128,128,.28); outline-offset: 1px; border-radius: 2px; }
-  body.origMode .obj:not(.sel):hover { outline-color: rgba(128,128,128,.65); background: rgba(128,128,128,.08); }
+  body.origTextOnly .pageWrap .obj, body.origTextOnly .pageWrap .obj * { pointer-events: none !important; }
+  body.origMode:not(.origTextOnly) .obj:not(.sel) { outline: 1px solid rgba(128,128,128,.28); outline-offset: 1px; border-radius: 2px; }
+  body.origMode:not(.origTextOnly) .obj:not(.sel):hover { outline-color: rgba(128,128,128,.65); background: rgba(128,128,128,.08); }
   .origBox.ann { outline-style: dashed; outline-color: #e6a032; background: transparent; }
   .origBox.ann .oh { background: #e6a032; }
   .origMarq {  
@@ -354,6 +355,7 @@
   #tbImgCrop { display: none; width: auto !important; padding: 0 9px !important; }
   #textBar.imgSel #tbImgCrop { display: inline-flex; align-items: center; gap: 5px; }
   body.origMode:not(.spacePan) #viewer, body.origMode:not(.spacePan) #viewer canvas { cursor: crosshair; }  
+  body.origTextOnly:not(.spacePan) #viewer canvas { cursor: text; }
   body.spacePan #viewer canvas { cursor: inherit; }
    
   #btnOrig.active { background: var(--accent2); border-color: var(--accent); color: #fff; }
@@ -502,6 +504,7 @@ body.readerMode #drawingBar { display:none !important; }
   background:var(--panel); color:var(--text); border:1px solid var(--border); font-variant-numeric:tabular-nums; }
 
 .pageWrap .inlineLineEditor{position:absolute;left:0;top:0;transform-origin:0 0;z-index:16;pointer-events:auto}
+body.origTextOnly .inlineLineEditor textarea { background: var(--panel) !important; color: var(--text) !important; }
 .inlineLineEditor textarea{display:block;box-sizing:border-box;appearance:none;resize:none;overflow:hidden;max-width:none;min-width:0;min-height:0;padding:0;border:0;margin:0;outline:1px solid #4086d5;border-radius:0;white-space:pre;tab-size:4}
 .inlineLineStatus{background:var(--panel);color:var(--text);font:12px/1.4 sans-serif;white-space:normal;min-width:120px}
 .origBox.lineMember{outline:0!important;background:transparent!important;border-color:transparent!important}

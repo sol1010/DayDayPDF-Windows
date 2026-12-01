@@ -8,7 +8,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 
 const root = path.resolve(__dirname,'../..'), web = path.join(root,'windows/PdfEditor.Preview/WebApp');
 const html = fs.readFileSync(path.join(web,'view.html'),'utf8').replace('mountEditorControllers();',
-  'window.groupCheck={save:()=>buildPdf(editorStore.pages.map(clonePage)),ready:()=>editorStore.activeDocument?.fitDone,strings:async k=>(await (await sources.get(editorStore.pages[k].src).doc.getPage(editorStore.pages[k].idx+1)).getTextContent()).items.map(i=>i.str).join("")}; mountEditorControllers();');
+  'window.groupCheck={cover:(data)=>addObjAndSelect(0,{type:"img",data,fx:.08,fy:.25,fw:.68,fh:.3}),selection:()=>origSels.map(o=>[o.type,o.isA]),save:()=>buildPdf(editorStore.pages.map(clonePage)),ready:()=>editorStore.activeDocument?.fitDone,strings:async k=>(await (await sources.get(editorStore.pages[k].src).doc.getPage(editorStore.pages[k].idx+1)).getTextContent()).items.map(i=>i.str).join("")}; mountEditorControllers();');
 const mime = {'.mjs':'text/javascript','.js':'text/javascript','.wasm':'application/wasm','.css':'text/css','.ttf':'font/ttf'};
 const server = http.createServer((req,res)=>{
   const name = decodeURIComponent(new URL(req.url,'http://localhost').pathname);
@@ -124,12 +124,50 @@ async function run() {
     assert.ok(!/검사결과|둘째줄|세로글/.test(text),text);
     assert.equal(await content(1),'다른쪽');
     console.log('Passed Korean line and paragraph edits, cell boundary, rotation, cancel, undo/redo, save/reopen, adjacent page');
+    const covered = await PDFDocument.create(), under = covered.addPage([400,320]);
+    under.drawText('COVERED TEXT', {x:45,y:200,size:16});
+    under.drawRectangle({x:34,y:170,width:270,height:60,color:libPDF.rgb(.8,.8,.8)});
+    const data = await page.evaluate(() => {
+      const canvas = document.createElement('canvas'); canvas.width=12; canvas.height=8;
+      const g=canvas.getContext('2d'); g.fillStyle='#789'; g.fillRect(0,0,12,8); return canvas.toDataURL();
+    });
+    under.drawImage(await covered.embedPng(data), {x:37,y:175,width:200,height:50});
+    const annotation = covered.context.obj({Type:'Annot',Subtype:'Square',Rect:[40,180,250,230],C:[0,0,1]});
+    under.node.addAnnot(covered.context.register(annotation));
+    await open(Buffer.from(await covered.save()),'covered.pdf');
+    await page.evaluate(data=>groupCheck.cover(data),data);
+    await page.keyboard.press('Control+e');
+    await page.waitForFunction(()=>document.body.classList.contains('origTextOnly') && document.querySelectorAll('#pg0 .origGhost').length===1);
+    const cover = page.locator('#pg0 .obj').first(), before = await cover.boundingBox();
+    assert.equal(await cover.evaluate(e=>getComputedStyle(e).pointerEvents),'none');
+    await page.mouse.move(...await point(260,185)); await page.mouse.down();
+    await page.mouse.move(...await point(275,180),{steps:4}); await page.mouse.up();
+    assert.equal(await page.locator('#pg0 .obj.sel,#pg0 .origBox').count(),0);
+    await page.mouse.click(...await point(52,206));
+    await page.waitForFunction(()=>groupCheck.selection().length>0);
+    assert.ok((await page.evaluate(()=>groupCheck.selection())).every(([type,ann])=>type===1 && !ann));
+    await dbl(52,206); await expectValue('COVERED TEXT'); await apply('EDITED TEXT');
+    assert.ok((await content(0)).includes('EDITEDTEXT'));
+    assert.deepEqual(await cover.boundingBox(),before);
+    await page.keyboard.press('e');
+    await page.waitForFunction(()=>document.body.classList.contains('origMode') && !document.body.classList.contains('origTextOnly'));
+    assert.equal(await cover.evaluate(e=>getComputedStyle(e).pointerEvents),'auto');
+    await page.keyboard.press('Control+e'); await page.keyboard.press('Control+e');
+    assert.equal(await page.locator('body.origMode').count(),0);
+    const bytes = Buffer.from(await page.evaluate(async()=>Array.from(await groupCheck.save())));
+    await open(bytes,'covered-edited.pdf');
+    assert.ok((await content(0)).includes('EDITEDTEXT'));
+    console.log('PASS Ctrl+E edits underlying text through PDF path, image, annotation and overlay; save/reopen and E mode');
+
     const scan=await PDFDocument.create(),sc=scan.addPage([400,320]);
   const png=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=1200;c.height=960;const p=c.getContext('2d');p.fillStyle='white';p.fillRect(0,0,c.width,c.height);p.scale(3,3);p.font='16px Arial';p.fillStyle='black';p.fillText('alpha',45,145);p.fillText('beta',90,145);return c.toDataURL('image/png').split(',')[1];});
   sc.drawImage(await scan.embedPng(Buffer.from(png,'base64')),{x:0,y:0,width:400,height:320});
   const face=await scan.embedFont(libPDF.StandardFonts.Helvetica),fref=sc.node.newFontDictionary('Ocr',face.ref);
   for(const [text,x] of [['alpha',45],['beta',90]])sc.pushOperators(libPDF.beginText(),libPDF.setTextRenderingMode(3),libPDF.setFontAndSize(fref,16),libPDF.setTextMatrix(1,0,0,1,x,175),libPDF.showText(face.encodeText(text)),libPDF.endText());
-  await open(Buffer.from(await scan.save()),'scanned.pdf');await page.waitForFunction(()=>document.querySelectorAll('#pg0 .origGhost').length>=2);await page.mouse.click(...await point(61,181));await page.locator('#pg0 .lineSelection').waitFor();await page.mouse.dblclick(...await point(61,181));await field.waitFor();assert.equal((await field.inputValue()).trim(),'alpha beta');
+  await open(Buffer.from(await scan.save()),'scanned.pdf');
+  await page.keyboard.press('Control+e');
+  await page.waitForFunction(()=>document.body.classList.contains('origTextOnly') && document.querySelectorAll('#pg0 .origGhost').length===1);
+  await page.mouse.click(...await point(61,181));await page.locator('#pg0 .lineSelection').waitFor();await page.mouse.dblclick(...await point(61,181));await field.waitFor();assert.equal((await field.inputValue()).trim(),'alpha beta');
   await apply('new OCR line extended');
   const out=Buffer.from(await page.evaluate(async()=>Array.from(await groupCheck.save())));
   const cropped=await page.evaluate(async b=>{

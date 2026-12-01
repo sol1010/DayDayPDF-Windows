@@ -298,7 +298,7 @@ const WINDOWS_EDIT_BUTTONS = Object.freeze([
   'btnText', 'btnShape', 'btnDraw', 'btnConnectArrow', 'btnOrig', 'btnRegion',
 ]);
 const WINDOWS_EDIT_SHORTCUT_ACTIONS = new Set([
-  'undo', 'redo', 'rotL', 'rotR', 'editMode', 'addText', 'draw',
+  'undo', 'redo', 'rotL', 'rotR', 'editMode', 'editTextOnly', 'addText', 'draw',
   'shapeCircle', 'shapeRect', 'connectArrow', 'regionCopy', 'multiPick',
 ]);
 
@@ -387,6 +387,7 @@ const DEFAULT_KEYS = {
   rotR:     { key: '=',  ctrl: true,  alt: false, shift: false },
   closeTab: { key: 'q',  ctrl: true,  alt: false, shift: false },  
   editMode:    { key: 'e', ctrl: false, alt: false, shift: false },
+  editTextOnly: { key: 'e', ctrl: true, alt: false, shift: false },
   addText:     { key: 't', ctrl: false, alt: false, shift: false },
   draw:        { key: 'd', ctrl: false, alt: false, shift: false },
   shapeCircle: { key: 'c', ctrl: false, alt: false, shift: false },
@@ -431,7 +432,7 @@ function updateBtnTitles() {
   $('btnRotR').title = '오른쪽 회전 (' + comboStr(keymap.rotR) + ')';
   $('btnFit').title = '폭 맞춤 (' + comboStr(keymap.fitWidth) + ')';
   $('zoomInput').title = '확대·축소 배율 입력 · 100%로 보기 (' + comboStr(keymap.actualSize) + ')';
-  $('btnOrig').title = '편집 모드 (' + comboStr(keymap.editMode) + ')';
+  $('btnOrig').title = uiText('편집 모드') + ' (' + comboStr(keymap.editMode) + ') · ' + uiText('인식된 텍스트 편집') + ' (' + comboStr(keymap.editTextOnly) + ')';
   $('btnText').title = '텍스트 추가 (' + comboStr(keymap.addText) + ')';
   $('btnDraw').title = '그리기 (' + comboStr(keymap.draw) + ')';
   $('btnShape').title = '도형 삽입 (사각형 ' + comboStr(keymap.shapeRect) + ' · 타원 ' + comboStr(keymap.shapeCircle) + ')';
@@ -4613,8 +4614,8 @@ function syncMixedSelectionUi() {
 }
 async function origPickHit(k, hit, additive) {
   if (!hit) { if (!additive) await origSelect(k,[]); return; }
-  const ctx = editContext(k), objects = await origObjects(ctx.page);
-  if (!contextValid(ctx)) return;
+  const mode = origMode, ctx = editContext(k), objects = await origObjects(ctx.page);
+  if (mode !== origMode || !contextValid(ctx)) return;
   const members = expandHits(objects,[hit]);
   if (!additive) return origSelect(k,members);
   const selected = origSels.filter(s => s.k === k && !!s.isA === !!hit.isA);
@@ -9180,7 +9181,7 @@ const KEY_LABELS = {
   fitWidth: '폭 맞춤',
   actualSize: '100%로 보기',
   save: '저장', saveAs: '다른 이름으로 저장', print: '인쇄', undo: '실행 취소', redo: '다시 실행',
-  rotL: '왼쪽 회전', rotR: '오른쪽 회전', closeTab: '탭 닫기', editMode: '편집 모드',
+  rotL: '왼쪽 회전', rotR: '오른쪽 회전', closeTab: '탭 닫기', editMode: '편집 모드', editTextOnly: '인식된 텍스트 편집',
   addText: '텍스트 추가', draw: '그리기', shapeCircle: '타원 그리기', shapeRect: '사각형 그리기',
   connectArrow: '연결 화살표', regionCopy: '범위 복사', multiPick: '다중 선택'
 };
@@ -10323,7 +10324,7 @@ function handleEditorShortcut(e) {
   for (const [act, c] of Object.entries(keymap)) {
     if (act === 'draw' && (e.defaultPrevented || e.isComposing || e.metaKey ||
         document.querySelector('dialog[open]'))) continue;
-    if (comboMatch(e, c, act === 'draw' || act === 'shapeRect')) {
+    if (comboMatch(e, c, act === 'draw' || act === 'shapeRect' || act === 'editTextOnly')) {
       const thumbnailColumns = { thumb1: 1, thumb2: 2, thumb3: 3 }[act];
       if (thumbnailColumns && sidebar.classList.contains('hidden')) continue;
       e.preventDefault();
@@ -10346,7 +10347,12 @@ function handleEditorShortcut(e) {
         if (desktopViewMode) desktopHost.send({ type: 'requestClose', apiVersion: 4 });
         else if (editorStore.activeDocument) closeDoc(editorStore.activeDocument);
       }
-      else if (act === 'editMode') { if (editorStore.pages.length) setOrigMode(!origMode); }
+      else if (act === 'editMode' || act === 'editTextOnly') {
+        if (!e.repeat && editorStore.pages.length) {
+          const textOnly = act === 'editTextOnly';
+          setOrigMode(origMode !== (textOnly ? 'text' : 'objects'), textOnly);
+        }
+      }
       else if (act === 'addText') { if (editorStore.pages.length) toggleTextModeFromButton(); }
       else if (act === 'draw') { if (!e.repeat) $('btnDraw').click(); }
       else if (act === 'shapeCircle') startShapeDraft('ellipse', '타원');
@@ -10420,6 +10426,7 @@ function handleEditorShortcut(e) {
     }
   }
   else if (e.key === 'Escape') {
+    if (origMode === 'text') setOrigMode(false);
     deselectText();
     origClearSel();  
     cancelRegion();  
@@ -11110,14 +11117,15 @@ let origDecT = null;
 async function origDecorate(wrap) {
   const k = +wrap.dataset.k, p = editorStore.pages[k];
   if (!origPageOk(p, true)) return;
-  const key = p.src + ':' + p.idx;
+  const textOnly = origMode === 'text';
+  const key = p.src + ':' + p.idx + ':' + origMode;
   if (wrap.dataset.origGhosts === key) return;
   wrap.dataset.origGhosts = key;
   try {
     const objs = await origObjects(p);
-    const annots = await origAnnots(p).catch(() => []);
-    if (!origMode || wrap.dataset.origGhosts !== key) return;
+    const annots = textOnly ? [] : await origAnnots(p).catch(() => []);
     const { view, rT } = await origView(p);
+    if (!origMode || wrap.dataset.origGhosts !== key) return;
     wrap._origView = { view, rT };  
     const frag = document.createDocumentFragment();
     const mk = (o, cls, key2) => {
@@ -11129,7 +11137,7 @@ async function origDecorate(wrap) {
       g.style.width = (rr.w * 100) + '%'; g.style.height = (rr.h * 100) + '%';
       frag.appendChild(g);
     };
-    for (const o of displayBlocks(objs)) mk(o, 'origGhost', 'i');
+    for (const o of displayBlocks(objs, textOnly)) mk(o, 'origGhost', 'i');
     for (const o of annots) mk(o, 'origGhost ann', 'a');
     wrap.querySelectorAll('.origGhost').forEach(g => g.remove());
     origHovG = null;
@@ -11149,10 +11157,10 @@ viewer.addEventListener('mousemove', e => {
     const p = editorStore.pages[+wrap.dataset.k];
     const [px, py] = dispToPagePt(p, wrap, wrap._origView.view, wrap._origView.rT, e.clientX, e.clientY);
     const inB = b => px >= b[0] - 2 && px <= b[2] + 2 && py >= b[1] - 2 && py <= b[3] + 2;
-    if (cachedA) for (let i = cachedA.length - 1; i >= 0; i--)  
+    if (origMode !== 'text' && cachedA) for (let i = cachedA.length - 1; i >= 0; i--)
       if (inB(cachedA[i].b)) { hit = cachedA[i]; break; }
     if (!hit && cached) {
-      const member = hitBlock(cached,inB);
+      const member = hitBlock(cached, inB, origMode === 'text');
       hit = textBlock(cached,member) || member;
     }
   }
@@ -11208,14 +11216,15 @@ function overlayMarkAt(wrap, x, y) {
 
 async function origHitTest(k, clientX, clientY) {
   const p = editorStore.pages[k], wrap = document.getElementById('pg' + k);
+  const textOnly = origMode === 'text';
   const objs = await origObjects(p);
-  const annots = await origAnnots(p).catch(() => []);
+  const annots = textOnly ? [] : await origAnnots(p).catch(() => []);
   const { view, rT } = await origView(p);
   const [px, py] = dispToPagePt(p, wrap, view, rT, clientX, clientY);
   const pad = 2;
   const inB = b => px >= b[0] - pad && px <= b[2] + pad && py >= b[1] - pad && py <= b[3] + pad;
   for (let i = annots.length - 1; i >= 0; i--) if (inB(annots[i].b)) return annots[i];
-  return hitBlock(objs,inB);
+  return hitBlock(objs, inB, textOnly);
 }
 
 let origSelectionSerial = 0;
@@ -11232,7 +11241,8 @@ function origClearSel() {
 async function origSelect(k, hits, keepOverlay = false) {
   focusViewer();
   origClearSel();
-  if (!keepOverlay || selText?.k !== k) deselectText();
+  if (origMode === 'text') hits = hits.filter(h => !h.isA && h.type === 1);
+  if (!keepOverlay || selText?.k !== k || origMode === 'text') deselectText();
   if (!hits.length) { refreshSelectedObjectHandles(); return; }
   const serial = origSelectionSerial, ctx = editContext(k);
   const p = editorStore.pages[k], wrap = document.getElementById('pg' + k);
@@ -11461,13 +11471,13 @@ async function origApplyTextStyle(prop, value) {
   }
 }
 async function origClickSelect(ev, wrap, k) {
-  const ctx = editContext(k);
+  const ctx = editContext(k), mode = origMode;
   if (mixedOperationPending || activeDocLocked()) return;
   const p = editorStore.pages[k];
   if (!origPageOk(p)) return;
   try {
     const hit = await origHitTest(k, ev.clientX, ev.clientY);
-    if (contextValid(ctx) && !mixedOperationPending) await origPickHit(k, hit, ev.shiftKey);
+    if (mode === origMode && contextValid(ctx) && !mixedOperationPending) await origPickHit(k, hit, ev.shiftKey);
   } catch (e) {
     console.error(e);
     toast('원본 인식 실패: ' + (e.message || e).toString().slice(0, 60), 3000);
@@ -12228,7 +12238,7 @@ function origMoveStart(ev) {
     ghosts.forEach(ghost=>ghost.remove());
     if (!moved) {
       try {
-        const om = overlayMarkAt(wrap, e2.clientX, e2.clientY);
+        const om = origMode !== 'text' && overlayMarkAt(wrap, e2.clientX, e2.clientY);
         if (om) {
           if (e2.shiftKey) toggleObjectMultiSelection(k,om._ctx.obj,om);
           else if (!mixed || !selectedObjectEntries().some(s => s.obj === om._ctx.obj)) selectMark(k,om._ctx.obj,om);
@@ -12740,14 +12750,19 @@ async function origInlineEditText(k, hit) {
   inp.addEventListener('blur', () => finish(true));
 }
 
-function setOrigMode(on) {
+function setOrigMode(on, textOnly = false) {
   if (on) stopDrawing();
   if (on && activeDocLocked()) { lockNotice(); return; }
-  origMode = on;
+  origMode = on && (textOnly ? 'text' : 'objects');
   $('btnOrig').classList.toggle('active', on);
+  setUiText($('btnOrig').querySelector('.lbl'), on && textOnly ? '텍스트 편집' : '편집');
+  document.body.classList.toggle('origTextOnly', on && textOnly);
   document.body.classList.toggle('origMode', on);
-  if (!on) { origClearSel(); origClearGhosts(); }
-  else {
+  origClearSel();
+  origClearGhosts();
+  if (on) {
+    if (stampData) stampCancel();
+    if (multiPickMode) { multiPickMode = false; document.body.classList.remove('multiPick'); }
     cancelRegion();  
     setTextMode(false);
     stopShapeDraft();
@@ -12771,7 +12786,8 @@ viewer.addEventListener('mousedown', ev => {
   if (oe) oe.blur();
   if (ev.target.closest('.origBox, .obj')) return;  
   const selectionDocument = editorStore.activeDocument;
-  const selectionStillActive = () => origMode && !spacePan && !activeDocLocked() &&
+  const selectionMode = origMode;
+  const selectionStillActive = () => origMode === selectionMode && !spacePan && !activeDocLocked() &&
     editorStore.activeDocument === selectionDocument;
   startPageMarquee({
     windowObject: window, viewer, event: ev, isActive: selectionStillActive,
@@ -12790,13 +12806,14 @@ viewer.addEventListener('mousedown', ev => {
         const ry0 = Math.min(ay, by), ry1 = Math.max(ay, by);
         const objs = await origObjects(p);
         if (!selectionStillActive() || editorStore.pages[k] !== p) return;
-        let hits = objs.filter(o => o.b[0] < rx1 && o.b[2] > rx0 && o.b[1] < ry1 && o.b[3] > ry0);
-        if (!hits.length) {  
+        let hits = objs.filter(o => (selectionMode !== 'text' || textBlock(objs, o)) &&
+          o.b[0] < rx1 && o.b[2] > rx0 && o.b[1] < ry1 && o.b[3] > ry0);
+        if (!hits.length && selectionMode !== 'text') {
           const anns = await origAnnots(p).catch(() => []);
           hits = anns.filter(o => o.b[0] < rx1 && o.b[2] > rx0 && o.b[1] < ry1 && o.b[3] > ry0);
         }
         if (!selectionStillActive() || editorStore.pages[k] !== p) return;
-        if (!hits.length) {  
+        if (!hits.length && selectionMode !== 'text') {
           const cx0 = Math.min(sx, e2.clientX), cx1 = Math.max(sx, e2.clientX);
           const cy0 = Math.min(sy, e2.clientY), cy1 = Math.max(sy, e2.clientY);
           const marks = [...wrap.querySelectorAll('.obj')].filter(m => {
@@ -12827,8 +12844,9 @@ viewer.addEventListener('dblclick', async e => {
   if (!origPageOk(p, true)) return;
   e.preventDefault();
   try {
+    const mode = origMode;
     const hit = await origHitTest(k, e.clientX, e.clientY);
-    if (!hit) return;
+    if (!hit || mode !== origMode || editorStore.pages[k] !== p) return;
     if (hit.isA) { toast('주석 내용 수정은 지원하지 않습니다 — 이동·크기·색·삭제만 가능'); return; }
     if (hit.type !== 1) { toast('텍스트 오브젝트만 내용을 수정할 수 있습니다'); return; }
     const selected = selectedOriginalTexts();

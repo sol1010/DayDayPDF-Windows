@@ -26,6 +26,8 @@ const EXACT = new Map(Object.entries({
   '이후 검토 생략': 'Skip remaining reviews',
   '이 페이지 확인': 'Accept page',
   '인식한 글자를 원본 편집에서 더블클릭해 수정할 수 있습니다.': 'Double-click recognized text in Edit Original to change it.',
+  '인식된 텍스트 편집': 'Edit recognized text',
+  '텍스트 편집': 'Edit text',
   '자동 업데이트': 'Automatic updates',
   '새 정식 버전을 받아 마지막 창을 닫을 때 설치합니다.': 'Download stable releases and install when the last window closes.',
   '업데이트 확인': 'Check for updates',

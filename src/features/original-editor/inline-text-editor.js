@@ -91,12 +91,19 @@ export function indexTextBlocks(F,M,pg,objects) {
   } finally { M.wasmExports.free(ptr); }
 }
 export function textBlock(objects,hit){return hit && !hit.isA && pageIndexes.get(objects)?.byId.get(hit.i);}
-export function displayBlocks(objects) {
-  return objects.flatMap(hit=>{const b=textBlock(objects,hit);return b?(hit.i===b.i?[b]:[]):[hit];});
+export function displayBlocks(objects, textOnly = false) {
+  return objects.flatMap(hit => {
+    const line = textBlock(objects, hit);
+    if (line) return hit.i === line.i ? [line] : [];
+    return textOnly ? [] : [hit];
+  });
 }
-export function hitBlock(objects,inside) {
+export function hitBlock(objects, inside, textOnly = false) {
   for(let i=objects.length-1;i>=0;i--){const hit=objects[i],b=textBlock(objects,hit);if(b?.invisible && inside(b.b))return hit;}
-  for(let i=objects.length-1;i>=0;i--){const hit=objects[i],b=textBlock(objects,hit);if(inside(b?.b||hit.b))return hit;}
+  for (let i = objects.length - 1; i >= 0; i--) {
+    const hit = objects[i], line = textBlock(objects, hit);
+    if ((!textOnly || line) && inside(line?.b || hit.b)) return hit;
+  }
   return null;
 }
 export function expandHits(objects,hits) {
