@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
-    <PreviewPackageVersion>26.12.02.1</PreviewPackageVersion>
-    <PreviewDisplayVersion>26.12.02.1</PreviewDisplayVersion>
+    <PreviewPackageVersion>26.12.02.2</PreviewPackageVersion>
+    <PreviewDisplayVersion>26.12.02.2</PreviewDisplayVersion>
     <PreviewChannel>PC</PreviewChannel>
     <Deterministic>true</Deterministic>
     <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>

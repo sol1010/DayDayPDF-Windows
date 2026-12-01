@@ -6666,7 +6666,7 @@ async function origZOrder(front) {
   const k = origSels[0].k;
   const picked = new Set(origSels.map(s => s.i));
   await origApply(k, (F, M, pg) => {
-    if (typeof F.FPDFPage_InsertObject !== 'function') throw new Error('이 엔진 빌드는 순서 변경 미지원');
+    if (typeof F.FPDFPage_InsertObjectAtIndex !== 'function') throw new Error('이 엔진 빌드는 순서 변경 미지원');
     const count = F.FPDFPage_CountObjects(pg);
     const all = [];
     for (let i = 0; i < count; i++) {
@@ -6675,14 +6675,22 @@ async function origZOrder(front) {
       all.push({ i, obj, type: F.FPDFPageObj_GetType(obj) });
     }
     const categoryOf = v => v.type === 1 ? 'text' : v.type === 3 ? 'img' : 'shape';
-    const ordered = zOrderWithinCategories(all, v => picked.has(v.i), categoryOf, front);
+    const ordered = overlayEditorFeature.reorderWithinCategories(all, v => picked.has(v.i), categoryOf, front);
     if (ordered.every((v, i) => v === all[i])) return;
 
-    for (const v of all) {
-      if (!F.FPDFPage_RemoveObject(pg, v.obj)) throw new Error('오브젝트 제거 실패');
-    }
-    for (const v of ordered) {
-      if (F.FPDFPage_InsertObject(pg, v.obj) === false) throw new Error('오브젝트 삽입 실패');
+    const detached = new Set();
+    try {
+      for (let i = all.length - 1; i >= 0; i--) {
+        const obj = all[i].obj;
+        if (!F.FPDFPage_RemoveObject(pg, obj)) throw new Error('오브젝트 제거 실패');
+        detached.add(obj);
+      }
+      for (const [index, {obj}] of ordered.entries()) {
+        if (!F.FPDFPage_InsertObjectAtIndex(pg, obj, index)) throw new Error('오브젝트 삽입 실패');
+        detached.delete(obj);
+      }
+    } finally {
+      for (const obj of detached) F.FPDFPageObj_Destroy(obj);
     }
   }, '순서 변경');
 }

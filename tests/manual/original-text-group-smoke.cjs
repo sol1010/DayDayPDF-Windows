@@ -76,6 +76,72 @@ async function run() {
       assert.equal(await page.locator('.inlineLineStatus:not([hidden])').allTextContents().then(a=>a.join('')),'');
     }
     async function content(k) {return (await page.evaluate(k=>groupCheck.strings(k),k)).replace(/\s/g,'');}
+
+    const layers = await PDFDocument.create(), firstLayer = layers.addPage([400,320]);
+    const red = libPDF.rgb(1,0,0), blue = libPDF.rgb(0,0,1), green = libPDF.rgb(0,1,0);
+    firstLayer.drawRectangle({x:50,y:60,width:150,height:130,color:red});
+    firstLayer.drawText('marker',{x:45,y:270,size:16});
+    const layeredDoc = await PDFDocument.load(await layers.save()), top = layeredDoc.getPage(0);
+    top.drawRectangle({x:140,y:90,width:130,height:110,color:blue});
+    top.drawRectangle({x:105,y:135,width:100,height:100,color:green});
+    await open(Buffer.from(await layeredDoc.save()),'object-order.pdf');
+    async function colorsAtOverlaps(expected) {
+      await page.waitForFunction(colors => {
+        const wrap=document.querySelector('#pg0'), canvas=wrap?.querySelector('canvas');
+        if (!canvas?.width) return false;
+        const ctx=canvas.getContext('2d');
+        return [115,160].every((y,i)=>{
+          const pixel=ctx.getImageData(Math.floor(175*canvas.width/400),Math.floor((320-y)*canvas.height/320),1,1).data;
+          return pixel[colors[i]]>230 && pixel[(colors[i]+1)%3]<25 && pixel[(colors[i]+2)%3]<25;
+        });
+      }, expected);
+    }
+    async function order(command, x, y, selectionCount=1) {
+      await page.mouse.click(...await point(x,y),{button:'right'});
+      assert.equal(await page.locator('#pg0 .origBox').count(),selectionCount);
+      await page.locator('#objMenu [data-cmd="'+command+'"]').click();
+      await page.waitForFunction(()=>!document.querySelector('#pg0 .origBox') || /실패/.test(document.querySelector('#toast')?.innerText || ''));
+      assert.doesNotMatch(await page.locator('#toast').innerText(),/실패/);
+    }
+    await colorsAtOverlaps([2,1]);
+    await page.mouse.click(...await point(75,85));
+    await page.locator('#pg0 .origBox').waitFor();
+    await order('front',75,85);
+    await colorsAtOverlaps([0,0]);
+    const frontSave=Buffer.from(await page.evaluate(async()=>Array.from(await groupCheck.save())));
+    await open(frontSave,'object-front-saved.pdf');
+    await colorsAtOverlaps([0,0]);
+    await page.mouse.click(...await point(75,85));
+    await page.locator('#pg0 .origBox').waitFor();
+    await order('back',75,85);
+    await colorsAtOverlaps([2,1]);
+    await page.keyboard.press('Control+z');await colorsAtOverlaps([0,0]);
+    await page.keyboard.press('Control+y');await colorsAtOverlaps([2,1]);
+    await page.mouse.click(...await point(75,85));await page.locator('#pg0 .origBox').waitFor();
+    await page.keyboard.down('Shift');
+    try{await page.mouse.click(...await point(245,115));}finally{await page.keyboard.up('Shift');}
+    await page.waitForFunction(()=>document.querySelectorAll('#pg0 .origBox').length===2);
+    await order('front',245,115,2);await colorsAtOverlaps([2,2]);
+    const groupedSave=Buffer.from(await page.evaluate(async()=>Array.from(await groupCheck.save())));
+    await open(groupedSave,'object-multiple-saved.pdf');await colorsAtOverlaps([2,2]);
+    assert.ok((await content(0)).includes('marker'));
+    console.log('PASS original object menu in both directions, multi-selection, undo/redo and saved pixels across content streams');
+
+    const textLayers=await PDFDocument.create(), textSheet=textLayers.addPage([400,320]);
+    textSheet.drawText('LEFT',{x:45,y:210,size:20,color:red});
+    textSheet.drawRectangle({x:15,y:15,width:15,height:15,color:green});
+    textSheet.drawText('RIGHT',{x:170,y:160,size:20,color:blue});
+    await open(Buffer.from(await textLayers.save()),'text-order.pdf');
+    await page.keyboard.press('Control+e');
+    await page.waitForFunction(()=>document.querySelectorAll('#pg0 .origGhost').length===2);
+    const textSlots = () => page.locator('#pg0 .origGhost').evaluateAll(nodes=>nodes.map(node=>[Number(node.dataset.i),parseFloat(node.style.left)]).sort((a,b)=>a[0]-b[0]));
+    const initialSlots=await textSlots();assert.deepEqual(initialSlots.map(s=>s[0]),[0,2]);
+    await page.mouse.click(...await point(55,217));await page.locator('#pg0 .origBox').waitFor();
+    await order('front',55,217);
+    await page.waitForFunction(()=>parseFloat(document.querySelector('#pg0 .origGhost[data-i="0"]')?.style.left)>35);
+    const moved=await textSlots();
+    assert.deepEqual(moved,[[0,initialSlots[1][1]],[2,initialSlots[0][1]]]);
+    console.log('PASS Ctrl+E text reorder preserves the intervening shape slot');
     await open(initial,'groups.pdf');
     await dbl(45,245); await expectValue('검사결과');
     await field.fill('취소'); assert.equal(await page.evaluate(()=>pdfEditorHostApi.getDocumentState().dirty),true);
