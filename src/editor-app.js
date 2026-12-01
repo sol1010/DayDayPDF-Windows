@@ -4614,8 +4614,8 @@ function syncMixedSelectionUi() {
 }
 async function origPickHit(k, hit, additive) {
   if (!hit) { if (!additive) await origSelect(k,[]); return; }
-  const mode = origMode, ctx = editContext(k), objects = await origObjects(ctx.page);
-  if (mode !== origMode || !contextValid(ctx)) return;
+  const sequence = origPointerSequence, ctx = editContext(k), objects = await origObjects(ctx.page);
+  if (sequence !== origPointerSequence || !contextValid(ctx)) return;
   const members = expandHits(objects,[hit]);
   if (!additive) return origSelect(k,members);
   const selected = origSels.filter(s => s.k === k && !!s.isA === !!hit.isA);
@@ -10782,6 +10782,7 @@ function selectAll() {
 }
 
 let origMode = false;
+let origPointerSequence = 0;
 let origSels = [];      
 let origSelBoxes = [];  
 const ORIG_TYPES = { 1: '텍스트', 2: '도형', 3: '이미지', 4: '음영', 5: '폼' };
@@ -11471,13 +11472,13 @@ async function origApplyTextStyle(prop, value) {
   }
 }
 async function origClickSelect(ev, wrap, k) {
-  const ctx = editContext(k), mode = origMode;
+  const ctx = editContext(k), sequence = origPointerSequence;
   if (mixedOperationPending || activeDocLocked()) return;
   const p = editorStore.pages[k];
   if (!origPageOk(p)) return;
   try {
     const hit = await origHitTest(k, ev.clientX, ev.clientY);
-    if (mode === origMode && contextValid(ctx) && !mixedOperationPending) await origPickHit(k, hit, ev.shiftKey);
+    if (sequence === origPointerSequence && contextValid(ctx) && !mixedOperationPending) await origPickHit(k, hit, ev.shiftKey);
   } catch (e) {
     console.error(e);
     toast('원본 인식 실패: ' + (e.message || e).toString().slice(0, 60), 3000);
@@ -12753,6 +12754,7 @@ async function origInlineEditText(k, hit) {
 function setOrigMode(on, textOnly = false) {
   if (on) stopDrawing();
   if (on && activeDocLocked()) { lockNotice(); return; }
+  origPointerSequence++;
   origMode = on && (textOnly ? 'text' : 'objects');
   $('btnOrig').classList.toggle('active', on);
   setUiText($('btnOrig').querySelector('.lbl'), on && textOnly ? '텍스트 편집' : '편집');
@@ -12780,14 +12782,17 @@ function setOrigMode(on, textOnly = false) {
 
 let origSquelchClick = false;
 viewer.addEventListener('mousedown', ev => {
-  if (!origMode || ev.button !== 0 || spacePan) return;
+  if (ev.button !== 0) return;
+  const sequence = ++origPointerSequence;
+  origSquelchClick = false;
+  if (!origMode || spacePan) return;
   if (ev.target.closest('.origEdit')) return;  
   const oe = viewer.querySelector('.origEdit');
   if (oe) oe.blur();
   if (ev.target.closest('.origBox, .obj')) return;  
   const selectionDocument = editorStore.activeDocument;
   const selectionMode = origMode;
-  const selectionStillActive = () => origMode === selectionMode && !spacePan && !activeDocLocked() &&
+  const selectionStillActive = () => sequence === origPointerSequence && origMode === selectionMode && !spacePan && !activeDocLocked() &&
     editorStore.activeDocument === selectionDocument;
   startPageMarquee({
     windowObject: window, viewer, event: ev, isActive: selectionStillActive,
