@@ -12502,6 +12502,14 @@ const inlineTextEditor = createInlineTextEditor({
     inlineDraftDocument = changed ? editorStore.activeDocument : null;
     publishDesktopDocumentState();
   },
+  readSource:getLibDoc,
+  paintBackdrop:(bytes,page,box,width)=>withRegionSource(bytes,async id=>{
+    const model={...page,src:id,idx:0};
+    const size=await getViewport(model,1);
+    const scale=Math.min(width*(window.devicePixelRatio || 1)/size.width,
+      Math.sqrt(6000000/(size.width*box.w*size.height*box.h)));
+    return renderPageRegion(model,box.l,box.t,box.w,box.h,scale);
+  }),
   readFace: originalTextFace,
   installedFace: face => installedTextFace(installedFaces, face), fetchInstalledFace, sourceCovers,
   retainMetadata: (out,font,record) => retainPcFontMetadata(out,font,record,pdfLib.raw),
