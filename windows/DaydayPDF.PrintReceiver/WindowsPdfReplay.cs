@@ -115,9 +115,16 @@ internal sealed class WindowsPdfReplay : IDisposable
     {
         int pixels = BitConverter.ToInt32(page, 72 + 4 * axis), mm = BitConverter.ToInt32(page, 80 + 4 * axis);
         if (mm <= 0 || pixels <= 0) throw new InvalidDataException("페이지 기준 크기가 잘못되었습니다.");
-        double offset = BitConverter.ToInt32(page, frameOffset) * (double)pixels / (100 * (double)mm);
-        double pixel = (sourceCaps[6 + axis] + offset) * GetDeviceCaps(dc, 88 + 2 * axis) / sourceCaps[2 + axis];
-        return checked((int)Math.Round(sheet is null ? pixel - GetDeviceCaps(dc, 112 + axis) : pixel * sheet.Scale));
+        int microns = BitConverter.ToInt32(page, 4) >= 108 && page.Length >= 108 ? BitConverter.ToInt32(page, 100 + 4 * axis) : 0;
+        double referenceMm = microns > 0 && Math.Abs(microns / 1000d - mm) <= 1 ? microns / 1000d : mm;
+        double offset = BitConverter.ToInt32(page, frameOffset) * (double)pixels / (100 * referenceMm);
+        double origin = sourceCaps[6 + axis] + offset;
+        int physical = sourceCaps[4 + axis], targetOffset = GetDeviceCaps(dc, 112 + axis);
+        if (sheet is null && physical - sourceCaps[axis] <= 1 &&
+            GetDeviceCaps(dc, 110 + axis) - GetDeviceCaps(dc, axis == 0 ? 8 : 10) <= 1)
+            return checked((int)Math.Round(origin * GetDeviceCaps(dc, 110 + axis) / physical - targetOffset));
+        double pixel = origin * GetDeviceCaps(dc, 88 + 2 * axis) / sourceCaps[2 + axis];
+        return checked((int)Math.Round(sheet is null ? pixel - targetOffset : pixel * sheet.Scale));
     }
 
     internal int FontRecords { get; private set; }

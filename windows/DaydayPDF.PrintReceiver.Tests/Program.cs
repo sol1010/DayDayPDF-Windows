@@ -60,6 +60,16 @@ namespace DaydayPDF.PrintReceiver
                 ConversionChecks.Replay(spool, mode, pdf);
                 return 0;
             }
+            if (args is ["--convert-spool", var file, var modeFile, var pdfFile, var count] && uint.TryParse(count, out var pages) && pages > 0)
+            {
+                ConversionChecks.ConvertSpoolFile(file, modeFile, pdfFile, pages);
+                return 0;
+            }
+            if (args is ["--convert-spool", var source, var settings, var target])
+            {
+                ConversionChecks.ConvertSpoolFile(source, settings, target);
+                return 0;
+            }
             ConversionChecks.Run();
             Environment.SetEnvironmentVariable("DAYDAY_RECEIVER_TEST", "DaydayPDF.Test." + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(PrintInbox.Root);

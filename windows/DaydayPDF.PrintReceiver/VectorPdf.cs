@@ -70,11 +70,11 @@ internal sealed record Paper(int PixelsX, int PixelsY, double Width, double Heig
             throw new InvalidDataException("지원하지 않는 인쇄 배율 또는 용지입니다.");
         double sx = 72d / dx, sy = 72d / dy;
         var (width, height) = PhysicalSize(mode, caps);
-        double deviceW = Math.Abs(px * sx - width) < 1 ? width : px * sx;
-        double deviceH = Math.Abs(py * sy - height) < 1 ? height : py * sy;
-        double factor = Math.Max(deviceW / (w * sx), deviceH / (h * sy));
-        double left = (deviceW - w * sx * factor) / 2, top = (deviceH - h * sy * factor) / 2;
-        string matrix = $"q {VectorPdf.Num(sx * factor)} 0 0 {VectorPdf.Num(-sy * factor)} {VectorPdf.Num(left)} {VectorPdf.Num(height - top)} cm\n";
+        if (caps[6] < 0 || caps[7] < 0) throw new InvalidDataException("프린터 인쇄 여백이 잘못되었습니다.");
+        if (Math.Abs(width - px * sx) < 1) sx = width / px;
+        if (Math.Abs(height - py * sy) < 1) sy = height / py;
+        double left = caps[6] * sx, top = height - caps[7] * sy;
+        string matrix = $"q {VectorPdf.Num(sx)} 0 0 {VectorPdf.Num(-sy)} {VectorPdf.Num(left)} {VectorPdf.Num(top)} cm\n";
         return new(w, h, width, height, matrix);
     }
 

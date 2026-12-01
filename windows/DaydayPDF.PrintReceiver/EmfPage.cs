@@ -12,6 +12,7 @@ internal sealed class EmfPage(VectorPdf pdf, Paper paper)
     private readonly Dictionary<string, string> styles = [];
     private string? style;
     private Stream code = Stream.Null;
+    private bool driverPath;
     private (int X, int Y)? previous;
     private (int L, int T, int R, int B)? outline, clip;
     private readonly MemoryStream pending = new();
@@ -144,8 +145,8 @@ internal sealed class EmfPage(VectorPdf pdf, Paper paper)
 
     private void Bitmap(ReadOnlySpan<byte> r)
     {
-        CloseStyle(); Require(pending.Length == 0 && clip.HasValue && r.Length >= 80);
-        var (l, t, right, b) = clip!.Value;
+        CloseStyle(); Require(pending.Length == 0 && r.Length >= 80);
+        var (l, t, right, b) = clip ?? (0, 0, paper.PixelsX, paper.PixelsY);
         int x = I(r, 24), y = I(r, 28), sw = I(r, 40), sh = I(r, 44), off = I(r, 48), cb = I(r, 52), ob = I(r, 56), nb = I(r, 60), dw = I(r, 72), dh = I(r, 76);
         Require(off >= 80 && cb >= 40 && off <= r.Length - cb && ob >= 0 && nb >= 0 && ob <= r.Length - nb &&
                 I(r, 32) == 0 && I(r, 36) == 0 && I(r, 64) == 0 && I(r, 68) == 0xCC0020 && H(r, off + 12) == 1 && I(r, off + 16) == 0);
@@ -189,8 +190,8 @@ internal sealed class EmfPage(VectorPdf pdf, Paper paper)
                 if (f == 65538) { Require(outline != null); clip = outline; }
                 else { Require(f is 0 or 1); clip = null; outline = null; }
                 break;
-            case 4096: Require(n == 0); break;
-            case 4098: Require(r.Slice(16, n).SequenceEqual(EndPath)); break;
+            case 4096: Require(n == 0 && !driverPath); driverPath = true; outline = null; break;
+            case 4098: Require(driverPath && r.Slice(16, n).SequenceEqual(EndPath)); driverPath = false; break;
             default: Require(false); break;
         }
     }
@@ -229,7 +230,8 @@ internal sealed class EmfPage(VectorPdf pdf, Paper paper)
                     case 106: Escape(r); break;
                     case 27: previous = (I(r, 8), I(r, 12)); break;
                     case 89: case 6: Outline(r, type); break;
-                    case 1: case 33: case 59: case 60: case 61: case 64: break;
+                    case 64: Require(driverPath); break;
+                    case 1: case 33: case 59: case 60: case 61: break;
                     default:
                         Require(States.TryGetValue(type, out var options));
                         bool match = false; foreach (var expected in options!) if (r[8..].SequenceEqual(expected)) { match = true; break; }
@@ -237,7 +239,7 @@ internal sealed class EmfPage(VectorPdf pdf, Paper paper)
                 }
                 left -= n;
             }
-            Require(ended && pending.Length == 0 && clip == null); CloseStyle(); FlushTiles(); Write("Q\n");
+            Require(ended && !driverPath && pending.Length == 0 && clip == null); CloseStyle(); FlushTiles(); Write("Q\n");
         }
         pdf.Page(content, images, paper);
     }

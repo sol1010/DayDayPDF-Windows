@@ -8,6 +8,7 @@ function Invoke-Checked($command, [string[]]$arguments) {
 }
 Push-Location $root
 try {
+    & (Join-Path $PSScriptRoot "build-port-monitor.ps1")
     Invoke-Checked node @('scripts/verify-windows-assets.mjs')
     Invoke-Checked npm.cmd @('ci')
     Invoke-Checked npm.cmd @('run', 'build:windows-view')

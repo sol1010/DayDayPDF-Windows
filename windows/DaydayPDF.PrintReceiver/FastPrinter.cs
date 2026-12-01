@@ -11,7 +11,6 @@ namespace DaydayPDF.PrintReceiver;
 internal static class FastPrinter
 {
     private const string Queue = "DaydayPDF";
-    private const string Driver = "MS Publisher Color Printer";
     private const uint Spooling = 8, Printing = 16, Removing = 4 | 256, Printed = 128, Complete = 4096;
     [StructLayout(LayoutKind.Sequential)]
     private struct Defaults { public IntPtr Type, Mode; public uint Access; }
@@ -81,7 +80,7 @@ internal static class FastPrinter
         if (!(submittedBy.Equals(owner, StringComparison.OrdinalIgnoreCase) ||
             submittedBy.Equals(Environment.UserName, StringComparison.OrdinalIgnoreCase)) ||
             !Text(data.Printer).Equals(Queue, StringComparison.OrdinalIgnoreCase) ||
-            !Text(data.Driver).Equals(Driver, StringComparison.OrdinalIgnoreCase) ||
+            !(Text(data.Driver) is "MS Publisher Imagesetter" or "MS Publisher Color Printer") ||
             !CanReceive(data.Status) ||
             (!includeEmpty && data.Size == 0 && data.Pages == 0)) return null;
         bool preparing = (data.Status & Spooling) != 0 || ((data.Status & Printing) != 0 && (data.Status & Printed) == 0);

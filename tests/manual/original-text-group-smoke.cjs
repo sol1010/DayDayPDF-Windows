@@ -1,0 +1,145 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const http = require('node:http');
+const libPDF = require('pdf-lib'), { PDFDocument, degrees } = libPDF;
+const fontkit = require('@pdf-lib/fontkit');
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+
+const root = path.resolve(__dirname,'../..'), web = path.join(root,'windows/PdfEditor.Preview/WebApp');
+const html = fs.readFileSync(path.join(web,'view.html'),'utf8').replace('mountEditorControllers();',
+  'window.groupCheck={save:()=>buildPdf(editorStore.pages.map(clonePage)),ready:()=>editorStore.activeDocument?.fitDone,strings:async k=>(await (await sources.get(editorStore.pages[k].src).doc.getPage(editorStore.pages[k].idx+1)).getTextContent()).items.map(i=>i.str).join("")}; mountEditorControllers();');
+const mime = {'.mjs':'text/javascript','.js':'text/javascript','.wasm':'application/wasm','.css':'text/css','.ttf':'font/ttf'};
+const server = http.createServer((req,res)=>{
+  const name = decodeURIComponent(new URL(req.url,'http://localhost').pathname);
+  if (name === '/') {res.setHeader('Content-Type','text/html;charset=utf-8'); return res.end(html);}
+  const file = [web,root].map(base=>[base,path.resolve(base,'.'+name)])
+    .find(([base,p])=>p.startsWith(path.join(base,'assets')+path.sep) && fs.existsSync(p) && fs.statSync(p).isFile())?.[1];
+  if (!file) {res.writeHead(404); return res.end();}
+  res.setHeader('Content-Type',mime[path.extname(file)] || 'application/octet-stream');
+  fs.createReadStream(file).pipe(res);
+});
+
+async function run() {
+  const doc = await PDFDocument.create(), sheet = doc.addPage([400,320]);
+  doc.registerFontkit(fontkit);
+  const font = await doc.embedFont(fs.readFileSync(path.join(root,'assets/windows-vendor/fonts/SpoqaHanSansRegular.ttf')),{subset:false});
+  function row(text,x,y,angle=0) {
+    for (const char of text) {
+      sheet.drawText(char,{x,y,size:12,font,rotate:degrees(angle)});
+      const w=font.widthOfTextAtSize(char,12);
+      x+=w*Math.cos(angle*Math.PI/180); y+=w*Math.sin(angle*Math.PI/180);
+    }
+  }
+  row('검사결과',40,240); row('합격',89,240);
+  sheet.drawRectangle({x:88.5,y:225,width:70,height:35,borderWidth:.5});
+  row('첫째줄',40,175); row('둘째줄',40,153);
+  row('세로글',230,140,90);
+  doc.addPage([400,320]).drawText('다른쪽',{x:40,y:100,size:12,font});
+  const metricFont=await doc.embedFont(libPDF.StandardFonts.Helvetica);
+ const metricRef=sheet.node.newFontDictionary('Metric',metricFont.ref);
+ sheet.pushOperators(libPDF.beginText(),libPDF.setFontAndSize(metricRef,14),libPDF.setCharacterSpacing(1.5),libPDF.setTextMatrix(1,0,0,1,45,65),libPDF.showText(metricFont.encodeText('HHHH')),libPDF.endText());
+  const initial=Buffer.from(await doc.save());
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  const browser=await chromium.launch({channel:'msedge',headless:true});
+  try {
+    const context=await browser.newContext({viewport:{width:1200,height:820},bypassCSP:true});
+    await context.addInitScript(()=>{
+      localStorage.setItem('pdfEditor.tutorialSeen','1'); localStorage.setItem('pdfEditor.startupMode','blank');
+      const handlers=[]; Object.defineProperty(window.chrome,'webview',{value:{
+        addEventListener(t,h){if(t==='message') handlers.push(h);},removeEventListener(){},postMessage(m){
+          if(m.type==='view-ready') queueMicrotask(()=>handlers.forEach(h=>h({data:{cmd:'dismiss-boot-splash'}})));
+        }}});
+    });
+    const page=await context.newPage();
+    page.setDefaultTimeout(12000);
+    page.on('pageerror',e=>console.error(e.message));
+    async function open(bytes,name) {
+      await page.goto('http://127.0.0.1:'+server.address().port+'/');
+      await page.locator('#appBootSplash').waitFor({state:'hidden'});
+      await page.locator('#fileInput').setInputFiles({name,mimeType:'application/pdf',buffer:bytes});
+      await page.waitForFunction(()=>groupCheck.ready()&&document.querySelector('#pg0')?.dataset.rendered);
+      await page.locator('#btnOrig').click();
+      await page.locator('#pg0 .origGhost').first().waitFor({state:'attached'});
+    }
+    async function point(x,y) {
+      const r=await page.locator('#pg0').boundingBox();
+      return [r.x+x*r.width/400,r.y+(320-y)*r.height/320];
+    }
+    async function dbl(x,y) {await page.mouse.dblclick(...await point(x,y));}
+    const field=page.locator('#pg0 .inlineLineEditor textarea');
+    async function expectValue(s) {await field.waitFor(); assert.equal((await field.inputValue()).trimEnd(),s);}
+    async function apply(value) {
+      await field.fill(value);
+      await field.press('Control+Enter');
+      await page.waitForFunction(()=>!document.querySelector('.inlineLineEditor') || !document.querySelector('.inlineLineStatus').hidden);
+      assert.equal(await page.locator('.inlineLineStatus:not([hidden])').allTextContents().then(a=>a.join('')),'');
+    }
+    async function content(k) {return (await page.evaluate(k=>groupCheck.strings(k),k)).replace(/\s/g,'');}
+    await open(initial,'groups.pdf');
+    await dbl(45,245); await expectValue('검사결과');
+    await field.fill('취소'); assert.equal(await page.evaluate(()=>pdfEditorHostApi.getDocumentState().dirty),true);
+    await field.press('Escape'); assert.equal(await page.evaluate(()=>pdfEditorHostApi.getDocumentState().dirty),false);
+    assert.match(await content(0),/검사결과/);
+    await dbl(45,245); await expectValue('검사결과');
+    await apply('검토결과'); assert.match(await content(0),/검토결과/);
+    await page.locator('#btnUndo').click();
+    await page.waitForFunction(async()=>(await groupCheck.strings(0)).replace(/\s/g,'').includes('검사결과'));
+    await page.locator('#btnRedo').click();
+    await page.waitForFunction(async()=>(await groupCheck.strings(0)).replace(/\s/g,'').includes('검토결과'));
+    await dbl(226,146); await expectValue('세로글'); await apply('세로축');
+    await page.mouse.dblclick(...await point(53,70));await field.waitFor();assert.equal((await field.inputValue()).trim(),'HHHH');
+  const geometry=()=>field.evaluate(e=>({font:getComputedStyle(e).fontSize,tracking:getComputedStyle(e).letterSpacing,width:e.clientWidth,x:e.getBoundingClientRect().left}));
+  const originalGeometry=await geometry();await field.fill('HHHHHHHH');const extended=await geometry();
+  assert.equal(originalGeometry.font,extended.font);assert.equal(originalGeometry.tracking,extended.tracking);assert.ok(extended.width>originalGeometry.width*1.8);assert.equal(originalGeometry.x,extended.x);await apply('HHHHHHHH');
+    await page.mouse.move(...await point(34,192));await page.mouse.down();
+    await page.mouse.move(...await point(82,148),{steps:7});await page.mouse.up();
+    await page.waitForFunction(()=>document.querySelectorAll('#pg0 .lineSelection').length===2);
+    await page.mouse.click(...await point(45,178),{button:'right'});
+    await page.locator('#objMenu [data-cmd=editParagraph]').click();
+    await expectValue('첫째줄\n둘째줄');
+    await field.press('End'); await field.press('Enter');
+    assert.match(await field.inputValue(), /\n/);
+    await apply('첫째줄\n수정한줄\n추가');
+    const saved=Buffer.from(await page.evaluate(async()=>Array.from(await groupCheck.save())));
+    const measurements=await page.evaluate(async pair=>{
+    const lib=await import('/assets/windows-vendor/pdfium/2.15.0/index.browser.js'),wasm=await(await fetch('/assets/windows-vendor/pdfium/2.15.0/pdfium.wasm')).arrayBuffer();
+    const F=await lib.init({wasmBinary:new Uint8Array(wasm)}),M=F.pdfium, reports=[];F.PDFiumExt_Init();
+    for(const arr of pair){
+      const buf=M.wasmExports.malloc(arr.length),ptr=M.wasmExports.malloc(16);M.HEAPU8.set(arr,buf);
+      const doc=F.FPDF_LoadMemDocument(buf,arr.length,0),page=F.FPDF_LoadPage(doc,0),tp=F.FPDFText_LoadPage(page);
+      try{const chars=[];for(let n=0;n<F.FPDFText_CountChars(tp);n++)if(F.FPDFText_GetUnicode(tp,n)===72){
+        F.FPDFText_GetCharOrigin(tp,n,ptr,ptr+8);const [x,y]=new Float64Array(M.HEAPU8.buffer,ptr,2);chars.push({x,y,size:F.FPDFText_GetFontSize(tp,n)});}
+        reports.push(chars);
+      }finally{F.FPDFText_ClosePage(tp);F.FPDF_ClosePage(page);F.FPDF_CloseDocument(doc);M.wasmExports.free(ptr);M.wasmExports.free(buf);}
+    }
+    return reports;
+  },[Array.from(initial),Array.from(saved)]);const [beforeChars,afterChars]=measurements;
+  assert.equal(beforeChars.length,4);assert.equal(afterChars.length,8);for(let i=0;i<4;i++){assert.equal(beforeChars[i].y,afterChars[i].y);assert.equal(beforeChars[i].size,afterChars[i].size);assert.ok(Math.abs(beforeChars[i].x-afterChars[i].x)<.025);}
+  const step=beforeChars[1].x-beforeChars[0].x;for(let i=1;i<8;i++){assert.ok(Math.abs(afterChars[i].x-afterChars[i-1].x-step)<.01,JSON.stringify(measurements));assert.equal(afterChars[i].size,14);}
+  console.log('PASS inline growth and saved 14pt type with 1.5pt character spacing');
+    await open(saved,'saved-groups.pdf');
+    const text=await content(0);
+    for(const s of ['검토결과','합격','첫째줄','수정한줄','추가','세로축']) assert.ok(text.includes(s),text);
+    assert.ok(!/검사결과|둘째줄|세로글/.test(text),text);
+    assert.equal(await content(1),'다른쪽');
+    console.log('Passed Korean line and paragraph edits, cell boundary, rotation, cancel, undo/redo, save/reopen, adjacent page');
+    const scan=await PDFDocument.create(),sc=scan.addPage([400,320]);
+  const png=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=1200;c.height=960;const p=c.getContext('2d');p.fillStyle='white';p.fillRect(0,0,c.width,c.height);p.scale(3,3);p.font='16px Arial';p.fillStyle='black';p.fillText('alpha',45,145);p.fillText('beta',90,145);return c.toDataURL('image/png').split(',')[1];});
+  sc.drawImage(await scan.embedPng(Buffer.from(png,'base64')),{x:0,y:0,width:400,height:320});
+  const face=await scan.embedFont(libPDF.StandardFonts.Helvetica),fref=sc.node.newFontDictionary('Ocr',face.ref);
+  for(const [text,x] of [['alpha',45],['beta',90]])sc.pushOperators(libPDF.beginText(),libPDF.setTextRenderingMode(3),libPDF.setFontAndSize(fref,16),libPDF.setTextMatrix(1,0,0,1,x,175),libPDF.showText(face.encodeText(text)),libPDF.endText());
+  await open(Buffer.from(await scan.save()),'scanned.pdf');await page.waitForFunction(()=>document.querySelectorAll('#pg0 .origGhost').length>=2);await page.mouse.click(...await point(61,181));await page.locator('#pg0 .lineSelection').waitFor();await page.mouse.dblclick(...await point(61,181));await field.waitFor();assert.equal((await field.inputValue()).trim(),'alpha beta');
+  await apply('new OCR line extended');
+  const out=Buffer.from(await page.evaluate(async()=>Array.from(await groupCheck.save())));
+  const cropped=await page.evaluate(async b=>{
+    const lib=await import('/assets/pdfjs/6.2.108/legacy/build/pdf.min.mjs');const doc=await lib.getDocument({data:new Uint8Array(b)}).promise;
+    try{const sheet=await doc.getPage(1),v=sheet.getViewport({scale:2}),can=document.createElement('canvas');can.width=v.width;can.height=v.height;
+      const ctx=can.getContext('2d');await sheet.render({canvasContext:ctx,viewport:v}).promise;
+      const data=ctx.getImageData(135*2,125*2,65*2,28*2).data;let ink=0;for(let i=0;i<data.length;i+=4)if(data[i]<100)ink++;
+      return {ink,text:(await sheet.getTextContent()).items.map(i=>i.str).join('').replace(/\s/g,'')};
+    }finally{await doc.loadingTask.destroy();}
+  },Array.from(out));assert.ok(cropped.ink>30,JSON.stringify(cropped));assert.equal(cropped.text,'newOCRlineextended');console.log('PASS scanned word objects edited as one visible expanding line');
+  } finally {await browser.close();}
+}
+run().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>server.close());

@@ -1,9 +1,13 @@
-param([switch]$Uninstall, [string]$PipePort)
+﻿param([switch]$Uninstall, [string]$PipePort, [string]$EmfPort)
 $ErrorActionPreference = 'Stop'
 if (-not $PipePort.StartsWith('\\.\pipe\DaydayPDF.Print.S-1-5-')) { throw '인쇄 포트 경로가 올바르지 않습니다.' }
+if ($EmfPort -notmatch '^\\\\\.\\pipe\\DaydayPDF Port-[A-F0-9]{12}$') { throw 'DaydayPDF 전용 포트 이름이 올바르지 않습니다.' }
+$previousEmfPort = $EmfPort
+$EmfPort = 'DaydayPDF Port'
 $name = 'DaydayPDF'
-$location = '이 PC'
-$driver = 'MS Publisher Color Printer'
+$location = $EmfPort
+$driver = 'MS Publisher Imagesetter'
+$oldDriver = 'MS Publisher Color Printer'
 $native = 'Microsoft Print To PDF'
 $legacyComment = 'DaydayPDF installed printer - unified EMF'
 $pipeComment = 'DaydayPDF installed printer - Microsoft Print To PDF'
@@ -35,7 +39,7 @@ public static class DaydayPrinterSettings {
             if(error!=0)throw new Win32Exception(error);
         } finally { ClosePrinter(printer); }
     }
-    public static void SetLandscapeA3(string name) {
+    public static void SetA4(string name) {
         IntPtr printer, mode=IntPtr.Zero;
         if(!OpenPrinter(name,out printer,IntPtr.Zero))throw new Win32Exception();
         try {
@@ -44,11 +48,11 @@ public static class DaydayPrinterSettings {
             mode=Marshal.AllocHGlobal(bytes);
             if(DocumentProperties(IntPtr.Zero,printer,name,mode,IntPtr.Zero,2)!=1)throw new Win32Exception();
             Marshal.WriteInt32(mode,72,(Marshal.ReadInt32(mode,72)&~0x1000c)|3);
-            Marshal.WriteInt16(mode,76,2);
-            Marshal.WriteInt16(mode,78,8);
+            Marshal.WriteInt16(mode,76,1);
+            Marshal.WriteInt16(mode,78,9);
             if(DocumentProperties(IntPtr.Zero,printer,name,mode,mode,10)!=1 ||
-               Marshal.ReadInt16(mode,76)!=2 || Marshal.ReadInt16(mode,78)!=8)
-                throw new InvalidOperationException("A3 landscape is unavailable");
+               Marshal.ReadInt16(mode,76)!=1 || Marshal.ReadInt16(mode,78)!=9)
+                throw new InvalidOperationException("A4 is unavailable");
             if(!SetPrinter(printer,9,ref mode,0))throw new Win32Exception();
         } finally { if(mode!=IntPtr.Zero)Marshal.FreeHGlobal(mode);ClosePrinter(printer); }
     }
@@ -58,8 +62,9 @@ function Test-Marked {
     $key = 'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Print\Printers\DaydayPDF\PrinterDriverData'
     [Microsoft.Win32.Registry]::GetValue($key, 'DaydayPDF.QueueOwner', 0) -eq 1
 }
+function Test-EmfPrinter($p, $label) { $p -and $p.DriverName -eq $oldDriver -and $p.PortName -eq 'NUL:' -and $p.Comment -eq $label }
 function Test-LegacyQueue($p) {
-    if ($p.DriverName -ne $driver -or $p.PortName -ne 'NUL:' -or $p.Name -notmatch '^DaydayPDF \(([a-zA-Z0-9]+) 고속\)$') { return $false }
+    if ($p.DriverName -ne $oldDriver -or $p.PortName -ne 'NUL:' -or $p.Name -notmatch '^DaydayPDF \(([a-zA-Z0-9]+) 고속\)$') { return $false }
     return $p.Comment -eq ('DaydayPDF installed printer - ' + $Matches[1] + ' EMF')
 }
 function Test-PipePrinter($p) { $p -and $p.DriverName -eq $native -and $p.Comment -eq $pipeComment -and $p.PortName -in @($PipePort, 'PORTPROMPT:') }
@@ -82,7 +87,9 @@ if ($fast) {
     $migrationComments += $oldComment
 }
 $marked = $p -and (Test-Marked)
-$unified = $p -and $p.DriverName -eq $driver -and $p.PortName -eq 'NUL:' -and ($marked -or $p.Comment -eq $legacyComment)
+$legacy = $p -and $p.DriverName -eq $oldDriver -and $p.PortName -eq 'NUL:' -and ($marked -or $p.Comment -eq $legacyComment)
+$fromNamedPipe = $marked -and $p.DriverName -eq $driver -and $p.PortName -eq $previousEmfPort
+$unified = $legacy -or $fromNamedPipe -or ($marked -and $p.DriverName -eq $driver -and $p.PortName -eq $EmfPort)
 $pipe = Test-PipePrinter $p
 if ($Uninstall) {
     if ($unified -or $pipe) { Assert-Idle $name }
@@ -90,6 +97,7 @@ if ($Uninstall) {
     if ($unified -or $pipe) { Remove-Printer -Name $name }
     if ($fast) { Remove-Printer -Name $oldName }
     Remove-OldPort
+    if ((Get-PrinterPort -Name $previousEmfPort -ErrorAction SilentlyContinue) -and !(Get-Printer | Where-Object PortName -eq $previousEmfPort)) { Remove-PrinterPort -Name $previousEmfPort -ErrorAction SilentlyContinue }
     exit 0
 }
 if ($p -and !($unified -or $pipe)) { throw 'DaydayPDF 이름을 다른 프린터가 사용하고 있습니다.' }
@@ -113,7 +121,8 @@ if (!(Get-PrinterDriver -Name $driver -ErrorAction SilentlyContinue)) {
     if (!$isAdmin) { exit 740 }
     Add-PrinterDriver -Name $driver
 }
-if (!(Get-PrinterPort -Name 'NUL:' -ErrorAction SilentlyContinue)) { Add-PrinterPort -Name 'NUL:' }
+$existingPort = Get-PrinterPort -Name $EmfPort -ErrorAction SilentlyContinue
+if (!$existingPort -or $existingPort.PortMonitor -ne 'DaydayPDF Port Monitor') { throw 'DaydayPDF 전용 포트 모니터를 확인할 수 없습니다.' }
 $oldDefault = (Get-CimInstance Win32_Printer -Filter 'Default=True').Name
 $backup = 'DaydayPDF-migration-' + [Guid]::NewGuid().ToString('N')
 $movedPipe = $false
@@ -131,14 +140,18 @@ try {
             Rename-Printer -Name $oldName -NewName $name
             $movedFast = $true
         } else {
-            Add-Printer -Name $name -DriverName $driver -PortName 'NUL:' -PrintProcessor winprint -KeepPrintedJobs
+            Add-Printer -Name $name -DriverName $driver -PortName $EmfPort -PrintProcessor winprint -KeepPrintedJobs
             $created = $true
         }
     }
-    if ($created -or $movedFast) {
-        [DaydayPrinterSettings]::SetLandscapeA3($name)
+    if ($fromNamedPipe) { Set-Printer -Name $name -PortName $EmfPort }
+    if ($legacy -or $movedFast) {
+        Set-Printer -Name $name -DriverName $driver -PortName $EmfPort -KeepPrintedJobs $true
     }
-    if (!$marked) {
+    if ($created -or $movedFast -or $legacy) {
+        [DaydayPrinterSettings]::SetA4($name)
+    }
+    if (!(Test-Marked)) {
         [DaydayPrinterSettings]::Mark($name)
         if (!(Test-Marked)) { throw 'DaydayPDF 프린터 등록 정보를 확인하지 못했습니다.' }
     }
@@ -150,17 +163,20 @@ try {
         if ((Invoke-CimMethod -InputObject $device -MethodName Resume).ReturnValue -ne 0) { throw '인쇄 대기열을 다시 시작하지 못했습니다.' }
     }
     $result = Get-Printer -Name $name
-    if ((!(Test-Marked) -or $result.DriverName -ne $driver -or $result.PortName -ne 'NUL:' -or $result.Comment -in $migrationComments) -or !$result.KeepPrintedJobs -or ([int]$result.PrinterStatus -band 1) -or $result.Location -ne $location) { throw 'DaydayPDF 프린터 등록을 확인하지 못했습니다.' }
+    if ((!(Test-Marked) -or $result.DriverName -ne $driver -or $result.PortName -ne $EmfPort -or $result.Comment -in $migrationComments) -or !$result.KeepPrintedJobs -or ([int]$result.PrinterStatus -band 1) -or $result.Location -ne $location) { throw 'DaydayPDF 프린터 등록을 확인하지 못했습니다.' }
     if ($oldDefault -eq $name -or ($fast -and $oldDefault -eq $oldName)) {
         if ((Invoke-CimMethod -InputObject $device -MethodName SetDefaultPrinter).ReturnValue -ne 0) { throw '기본 프린터를 복원하지 못했습니다.' }
     }
     if ($movedPipe) { Assert-Idle $backup; Remove-Printer -Name $backup }
     if ($unified -and $fast) { Assert-Idle $oldName; Remove-Printer -Name $oldName }
 } catch {
+    if ($fromNamedPipe) { Set-Printer -Name $name -PortName $previousEmfPort }
+    if ($legacy -or $movedFast) { Set-Printer -Name $name -DriverName $oldDriver -PortName 'NUL:' -KeepPrintedJobs $true; if ($marked) { [DaydayPrinterSettings]::Mark($name) } }
     if ($unified -and $p.Comment -eq $legacyComment -and (Get-Printer -Name $name).Comment -eq '') { Set-Printer -Name $name -Comment $legacyComment }
     if ($created) { Assert-Idle $name; Remove-Printer -Name $name }
     if ($movedFast) { Assert-Idle $name; Set-Printer -Name $name -Comment $oldComment; Rename-Printer -Name $name -NewName $oldName }
     if ($movedPipe) { Rename-Printer -Name $backup -NewName $name }
     throw
 }
+if ($fromNamedPipe -and !(Get-Printer | Where-Object PortName -eq $previousEmfPort)) { Remove-PrinterPort -Name $previousEmfPort -ErrorAction SilentlyContinue }
 Remove-OldPort

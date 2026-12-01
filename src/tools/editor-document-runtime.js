@@ -70,3 +70,4 @@ export async function convertEditorDocument(file, { output, language = 'kor+eng'
   report(.9, '문서 만드는 중');
   return done(DOCUMENT_OUTPUTS[output].create(analysis.pages, { title }), output, DOCUMENT_OUTPUTS[output].type);
 }
+export { scanAppearance } from './ocr-scan-layout.js';

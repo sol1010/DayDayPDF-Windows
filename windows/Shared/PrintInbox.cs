@@ -9,11 +9,14 @@ public static class PrintInbox
     public static string EditorPipeName => "DaydayPDF.Editor.v2.Commands." + UserKey;
     public static string PipeName => "DaydayPDF.Print." + UserKey;
     public static string PortName => @"\\.\pipe\" + PipeName;
+    public static string EmfPipeName => "DaydayPDF Port-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(UserKey)))[..12];
+    public static string EmfPortName => @"\\.\pipe\" + EmfPipeName;
     public static string Root => Path.Combine(Path.GetTempPath(), "DaydayPDF", "PrintedDocuments");
     public static string LegacyRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DaydayPDF", "PrintedDocuments");
     public static bool IsDaydayPrinter(string name, string? driver, string? port, string? comment) =>
         name.Equals("DaydayPDF", StringComparison.OrdinalIgnoreCase) &&
-        ((driver == "MS Publisher Color Printer" && port == "NUL:" &&
+        ((driver == "MS Publisher Imagesetter" && (port == "DaydayPDF Port" || port == EmfPortName) && HasQueueMarker()) ||
+         (driver == "MS Publisher Color Printer" && port == "NUL:" &&
           (comment == "DaydayPDF installed printer - unified EMF" || HasQueueMarker())) ||
          (driver == "Microsoft Print To PDF" && comment == "DaydayPDF installed printer - Microsoft Print To PDF"));
 
@@ -36,6 +39,25 @@ public static class PrintInbox
         if (string.IsNullOrWhiteSpace(name)) name = "인쇄 문서";
         if (name.Length > 80) name = name[..(char.IsHighSurrogate(name[79]) ? 79 : 80)];
         return Path.Combine(Root, $"{name}_{DateTime.Now:yyyyMMdd_HHmmss}_{Guid.NewGuid():N}.pdf");
+    }
+
+    private static readonly NamedWaitHandleOptions EventOptions = new() { CurrentUserOnly = true, CurrentSessionOnly = true };
+
+    private static string OpenEventName(string path) =>
+        "DaydayPDF.Print.Opened." + Path.GetFileNameWithoutExtension(path)[^32..].ToUpperInvariant();
+
+    public static EventWaitHandle WaitForOpen(string path)
+    {
+        if (!Contains(path)) throw new ArgumentException("Invalid print inbox path", nameof(path));
+        return new EventWaitHandle(false, EventResetMode.ManualReset, OpenEventName(path), EventOptions);
+    }
+
+    public static void ConfirmOpen(string? path)
+    {
+        if (Contains(path) && EventWaitHandle.TryOpenExisting(OpenEventName(path!), EventOptions, out var opened))
+        {
+            using (opened) opened.Set();
+        }
     }
 
     public static bool Contains(string? path)

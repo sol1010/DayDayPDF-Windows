@@ -22,40 +22,41 @@ internal static class Program
         catch (Exception error) { Log(error); return 1; }
     }
 
-    private static NamedPipeServerStream CreatePipe()
+    private static NamedPipeServerStream CreatePipe(string name, bool first)
     {
         var security = new PipeSecurity();
         security.SetAccessRuleProtection(true, false);
         security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.NetworkSid, null), PipeAccessRights.FullControl, AccessControlType.Deny));
         security.AddAccessRule(new PipeAccessRule(WindowsIdentity.GetCurrent().User!, PipeAccessRights.FullControl, AccessControlType.Allow));
         security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), PipeAccessRights.ReadWrite | PipeAccessRights.Synchronize, AccessControlType.Allow));
-        return NamedPipeServerStreamAcl.Create(PrintInbox.PipeName, PipeDirection.In, 4,
-            PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 65536, 0, security);
+        return NamedPipeServerStreamAcl.Create(name, PipeDirection.In, 4,
+            PipeTransmissionMode.Byte, PipeOptions.Asynchronous | (first ? PipeOptions.FirstPipeInstance : 0), 65536, 0, security);
     }
 
     internal static async Task RunAsync(EventWaitHandle ready, uint deferredJob, CancellationToken stop)
     {
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(stop);
-        var pipes = ListenPipeAsync(cancel.Token);
-        var queue = Task.Run(() => FastPrinter.Listen(OpenInEditor, Log, deferredJob, cancel.Token));
+        var pipes = ListenPipeAsync(PrintInbox.PipeName, true, cancel.Token);
+        var output = ListenPipeAsync(PrintInbox.EmfPipeName, false, cancel.Token);
+        var queue = Task.Run(() => FastPrinter.Listen(path => OpenInEditor(path, cancel.Token), Log, deferredJob, cancel.Token));
         ready.Set();
         try
         {
-            await await Task.WhenAny(pipes, queue);
+            await await Task.WhenAny(pipes, output, queue);
             stop.ThrowIfCancellationRequested();
             throw new IOException("인쇄 수신 대기가 종료되었습니다.");
         }
         finally
         {
             cancel.Cancel();
-            if (stop.IsCancellationRequested) await Task.WhenAll(pipes, queue);
+            if (stop.IsCancellationRequested) await Task.WhenAll(pipes, output, queue);
         }
     }
 
-    private static async Task ListenPipeAsync(CancellationToken stop)
+    private static async Task ListenPipeAsync(string name, bool receivePdf, CancellationToken stop)
     {
         var active = new List<Task>();
-        var waiting = CreatePipe();
+        var waiting = CreatePipe(name, true);
         try
         {
             while (!stop.IsCancellationRequested)
@@ -64,18 +65,26 @@ internal static class Program
                 active.RemoveAll(task => task.IsCompleted);
                 if (active.Count >= 2) await Task.WhenAny(active).WaitAsync(stop);
                 var connected = waiting;
-                waiting = CreatePipe();
-                active.Add(HandleAsync(connected, stop));
+                waiting = CreatePipe(name, false);
+                active.Add(HandleAsync(connected, receivePdf, stop));
             }
         }
         finally { waiting.Dispose(); if (stop.IsCancellationRequested) await Task.WhenAll(active); }
     }
 
-    private static async Task HandleAsync(NamedPipeServerStream pipe, CancellationToken stop)
+    private static async Task HandleAsync(NamedPipeServerStream pipe, bool receivePdf, CancellationToken stop)
     {
         await using (pipe)
         {
-            try { string? path = await ReceiveAsync(pipe, stop); if (path is not null) OpenInEditor(path); }
+            try
+            {
+                if (receivePdf)
+                {
+                    string? path = await ReceiveAsync(pipe, stop);
+                    if (path is not null) OpenInEditor(path, stop);
+                }
+                else await pipe.CopyToAsync(Stream.Null, 65536, stop);
+            }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
             catch (Exception error) { Log(error); }
         }
@@ -123,36 +132,40 @@ internal static class Program
         finally { if (File.Exists(staging)) File.Delete(staging); }
     }
 
-    private static void OpenInEditor(string path)
+    private static void OpenInEditor(string path, CancellationToken stop) =>
+        DeliverToEditor(path, PrintInbox.EditorPipeName, LaunchEditor, TimeSpan.FromSeconds(30), stop);
+
+    private static void LaunchEditor(string path)
     {
-        if (ForwardToOpenEditor(path, PrintInbox.EditorPipeName)) return;
         string executable = Path.Combine(Path.GetDirectoryName(Environment.ProcessPath)!, "DaydayPDF.exe");
-        if (!File.Exists(executable)) throw new FileNotFoundException("DaydayPDF 실행 파일을 찾지 못했습니다.");
+        if (!File.Exists(executable)) throw new FileNotFoundException("DaydayPDF 실행 파일을 찾을 수 없습니다.");
         var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true };
         start.ArgumentList.Add("--open"); start.ArgumentList.Add(path);
         Process.Start(start)?.Dispose();
     }
 
-    internal static bool ForwardToOpenEditor(string path, string pipeName)
+    internal static void DeliverToEditor(string path, string pipeName, Action<string> launch, TimeSpan timeout, CancellationToken stop)
     {
-        using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut,
-            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-        try
+        stop.ThrowIfCancellationRequested();
+        using var opened = PrintInbox.WaitForOpen(path);
+        using (var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly))
         {
-            pipe.Connect(0);
-            using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true);
-            writer.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { Action = "open", Files = new[] { path } }));
-            writer.Flush();
+            try { pipe.Connect(0); }
+            catch (Exception e) when (e is IOException or TimeoutException or UnauthorizedAccessException) { }
+            if (!pipe.IsConnected) launch(path);
+            else
+            {
+                byte[] request = Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(new { Action = "open", Files = new[] { path } }) + "\n");
+                using var sending = CancellationTokenSource.CreateLinkedTokenSource(stop);
+                sending.CancelAfter(timeout);
+                try { pipe.WriteAsync(request, sending.Token).AsTask().GetAwaiter().GetResult(); }
+                catch (OperationCanceledException) when (!stop.IsCancellationRequested) { throw new IOException("편집기에 열기 요청을 전송하지 못했습니다."); }
+            }
         }
-        catch (Exception e) when (e is IOException or TimeoutException or UnauthorizedAccessException) { return false; }
-        try
-        {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-            using var reply = new StreamReader(pipe, Encoding.UTF8, leaveOpen: true);
-            reply.ReadLineAsync(timeout.Token).AsTask().GetAwaiter().GetResult();
-        }
-        catch (Exception e) when (e is IOException or OperationCanceledException) { }
-        return true;
+        int signaled = WaitHandle.WaitAny([opened, stop.WaitHandle], timeout);
+        stop.ThrowIfCancellationRequested();
+        if (signaled != 0) throw new IOException("편집기에서 인쇄 PDF 열기를 확인하지 못했습니다.");
     }
 
     private static void Log(Exception error)

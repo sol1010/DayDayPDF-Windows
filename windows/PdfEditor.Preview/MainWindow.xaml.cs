@@ -595,24 +595,34 @@ public partial class MainWindow : Window
                     if (!string.Equals(GetString(root, "purpose"), "merge-candidate",
                         StringComparison.Ordinal))
                     {
+                        if (requestId is not null && session.PrintOpenRequestId == requestId &&
+                            GetString(root, "purpose") == "open-document" && PathsEqual(session.PendingOpenPath, session.DocPath))
+                        {
+                            session.ConfirmedPrintPath = session.PendingOpenPath;
+                            DaydayPDF.Printing.PrintInbox.ConfirmOpen(session.ConfirmedPrintPath);
+                            session.PrintOpenRequestId = null;
+                        }
                         session.HasDocument = true;
                         session.PendingOpenPath = null;
                         if (GetString(root, "purpose") == "open-document") _ = RefreshSaveTargetAsync(session);
                     }
                 }
-                else if (root.TryGetProperty("error", out JsonElement error))
+                else
                 {
                     if (string.Equals(GetString(root, "purpose"), "open-document",
                         StringComparison.Ordinal))
                     {
+                        session.PrintOpenRequestId = null;
+                        session.ConfirmedPrintPath = null;
                         session.PendingOpenPath = null;
                         session.DocPath = null;
                         _ = RefreshSaveTargetAsync(session);
                         session.DocumentSent = false;
                         SaveDesktopRecoveryManifest();
                     }
-                    MessageBox.Show(this, "PDF를 열지 못했습니다.\n\n" + error.GetString(),
-                        ProductTitle, MessageBoxButton.OK, MessageBoxImage.Warning);
+                    if (root.TryGetProperty("error", out JsonElement error))
+                        MessageBox.Show(this, "PDF를 열지 못했습니다.\n\n" + error.GetString(),
+                            ProductTitle, MessageBoxButton.OK, MessageBoxImage.Warning);
                 }
                 return;
             }
@@ -1039,6 +1049,11 @@ public partial class MainWindow : Window
         long length = checked((long)buffer.Size);
         string requestId = Guid.NewGuid().ToString("N");
         OutboundBuffers[requestId] = new OutboundBuffer(session, buffer);
+        if (command == "open-document" && DaydayPDF.Printing.PrintInbox.Contains(file.FullName))
+        {
+            session.ConfirmedPrintPath = null;
+            session.PrintOpenRequestId = requestId;
+        }
         try
         {
             session.WebView.PostSharedBufferToScript(
@@ -2830,6 +2845,7 @@ public partial class MainWindow : Window
             TabSession? existing = FindOpenSession(path);
             if (existing is not null)
             {
+                if (PathsEqual(existing.ConfirmedPrintPath, path)) DaydayPDF.Printing.PrintInbox.ConfirmOpen(path);
                 firstExisting ??= existing;
                 continue;
             }

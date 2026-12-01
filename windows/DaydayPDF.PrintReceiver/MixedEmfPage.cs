@@ -141,7 +141,8 @@ internal sealed class MixedEmfPage
                     Record(59); path = true; current = false;
                     break;
                 case "m": case "l":
-                    Check(path && n == 2 && (word == "m" || current));
+                    Check(n == 2 && (word == "m" || (path && current)));
+                    if (!path) { Record(59); path = true; }
                     Record(word == "m" ? 27 : 54, Unit(args[0]), Unit(args[1]));
                     current = true;
                     break;

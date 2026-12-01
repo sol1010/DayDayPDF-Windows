@@ -34,6 +34,27 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        if (args is [NativePortMonitor.Register] or [NativePortMonitor.Remove] or ["--update-port"])
+        {
+            try
+            {
+                if (args[0] == "--update-port")
+                {
+                    using var setupLock = AcquireSetupLock();
+                    RequireOwnedDirectory();
+                    if (!File.Exists(Marker)) throw new IOException("DaydayPDF 설치 정보를 찾을 수 없습니다.");
+                    NativePortMonitor.Ensure(false);
+                    RunPrinterScript(false);
+                }
+                else NativePortMonitor.Apply(args[0] == NativePortMonitor.Remove);
+                return 0;
+            }
+            catch (Exception error)
+            {
+                File.WriteAllText(Path.Combine(Path.GetTempPath(), "DaydayPDF-setup-error.txt"), error.ToString());
+                return error is System.ComponentModel.Win32Exception w && w.NativeErrorCode != 0 ? w.NativeErrorCode : 1;
+            }
+        }
         if (args is ["--apply-after-exit", var pid] && int.TryParse(pid, out var parent) && parent > 0)
         {
             try
@@ -110,6 +131,15 @@ internal static class Program
             throw new IOException("설치 폴더에 다른 파일이 있습니다. 기존 폴더를 확인하세요.");
     }
 
+    private static bool InstalledEditorMatches(Stream payload)
+    {
+        if (!payload.CanSeek || !File.Exists(Executable)) return false;
+        using var file = File.Open(Executable, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        if (file.Length != payload.Length) return false;
+        try { return System.Security.Cryptography.SHA256.HashData(file).AsSpan().SequenceEqual(System.Security.Cryptography.SHA256.HashData(payload)); }
+        finally { payload.Position = 0; }
+    }
+
     private static void Install()
     {
         using var lockFile = AcquireSetupLock();
@@ -119,7 +149,8 @@ internal static class Program
         using Stream pdfIcon = Assembly.GetExecutingAssembly().GetManifestResourceStream("DaydayPDF.pdf.ico")
             ?? throw new IOException("PDF 파일 아이콘이 없습니다.");
         Directory.CreateDirectory(InstallRoot);
-        if (File.Exists(Executable)) using (File.Open(Executable, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+        bool updateEditor = !InstalledEditorMatches(payload), replacedEditor = false;
+        if (updateEditor && File.Exists(Executable)) using (File.Open(Executable, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
         using (var server = new LocalPrintServer())
         using (var queues = server.GetPrintQueues())
             if (queues.Any(queue => (queue.Name == Product || IsLegacyQueue(queue)) && queue.NumberOfJobs > 0))
@@ -129,12 +160,16 @@ internal static class Program
         string receiverBackup = ReceiverPath + ".previous";
         string iconBackup = PdfIconPath + ".previous";
         bool hadPdfIcon = File.Exists(PdfIconPath);
+        NativePortMonitor.Ensure(false);
         StopReceiver();
         try
         {
-            using (var destination = new FileStream(staging, FileMode.Create, FileAccess.Write, FileShare.None)) payload.CopyTo(destination);
-            if (File.Exists(Executable)) File.Replace(staging, Executable, backup, true);
-            else File.Move(staging, Executable);
+            if (updateEditor)
+            {
+                using (var destination = new FileStream(staging, FileMode.Create, FileAccess.Write, FileShare.None)) payload.CopyTo(destination);
+                if (File.Exists(Executable)) { File.Replace(staging, Executable, backup, true); replacedEditor = true; }
+                else File.Move(staging, Executable);
+            }
             File.WriteAllText(Marker, "DaydayPDF.Setup.v1");
             if (File.Exists(ReceiverPath)) File.Copy(ReceiverPath, receiverBackup, true);
             using (var receiver = Assembly.GetExecutingAssembly().GetManifestResourceStream("DaydayPDF.PrintReceiver.exe")
@@ -156,7 +191,7 @@ internal static class Program
         {
             StopReceiver();
             if (File.Exists(receiverBackup)) File.Move(receiverBackup, ReceiverPath, true);
-            if (File.Exists(backup)) File.Move(backup, Executable, true);
+            if (replacedEditor && File.Exists(backup)) File.Move(backup, Executable, true);
             if (File.Exists(iconBackup)) File.Move(iconBackup, PdfIconPath, true);
             else if (!hadPdfIcon) File.Delete(PdfIconPath);
             if (File.Exists(ReceiverPath)) StartReceiver();
@@ -205,6 +240,7 @@ internal static class Program
         if (!File.Exists(Marker)) throw new IOException("DaydayPDF 설치 정보를 찾지 못했습니다.");
         if (File.Exists(Executable)) using (File.Open(Executable, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
         RunPrinterScript(true);
+        NativePortMonitor.Ensure(true);
         StopReceiver();
         File.Delete(ReceiverPath);
         File.Delete(PdfIconPath);
@@ -242,8 +278,8 @@ internal static class Program
     {
         using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("InstallPrinter.ps1")!;
         string script = new StreamReader(stream).ReadToEnd();
-        script = script.Replace("param([switch]$Uninstall, [string]$PipePort)",
-            "$Uninstall = " + (uninstall ? "$true" : "$false") + "; $PipePort = '" + PrintInbox.PortName.Replace("'", "''") + "'");
+        script = script.Replace("param([switch]$Uninstall, [string]$PipePort, [string]$EmfPort)",
+            "$Uninstall = " + (uninstall ? "$true" : "$false") + "; $PipePort = '" + PrintInbox.PortName.Replace("'", "''") + "'; $EmfPort = '" + PrintInbox.EmfPortName.Replace("'", "''") + "'");
         var start = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe")) {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };

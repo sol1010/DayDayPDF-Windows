@@ -3,6 +3,9 @@ const STORAGE_KEY = 'daydaypdf.language';
 const KOREAN = /[가-힣]/;
 
 const EXACT = new Map(Object.entries({
+  '문단 편집': 'Edit paragraph',
+  '한 줄 편집': 'Edit line',
+  '같은 칸 안에서 같은 방향의 글줄을 선택하세요.': 'Select lines with the same direction within one cell.',
   '인식 문자 편집': 'Edit recognized text',
   '검색 글자 적용': 'Apply searchable text',
   '스캔 글자 편집': 'Edit scan appearance',

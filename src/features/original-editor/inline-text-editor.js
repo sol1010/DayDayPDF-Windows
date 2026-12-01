@@ -1,0 +1,427 @@
+const pageIndexes = new WeakMap();
+const project = (p, a) => p[0]*a[0]+p[1]*a[1];
+function extent(b, a) {
+  const x0=b[0]*a[0], x1=b[2]*a[0], y0=b[1]*a[1], y1=b[3]*a[1];
+  return [Math.min(x0,x1)+Math.min(y0,y1),Math.max(x0,x1)+Math.max(y0,y1)];
+}
+function unionBox(a,b) {
+  return [Math.min(a[0],b[0]),Math.min(a[1],b[1]),Math.max(a[2],b[2]),Math.max(a[3],b[3])];
+}
+function intersectsRule(a,b,[c,d]) {
+  const dx=b[0]-a[0],dy=b[1]-a[1],sx=d[0]-c[0],sy=d[1]-c[1],den=dx*sy-dy*sx;
+  if(Math.abs(den)<.001)return false;
+  const x=c[0]-a[0],y=c[1]-a[1],t=(x*sy-y*sx)/den,u=(x*dy-y*dx)/den;
+  return t>0 && t<1 && u>=0 && u<=1;
+}
+function readRules(F,M,pg,objects,ptr,bounds) {
+  const rows=new Map(),large=[];
+  function add(a,b) {
+    if (Math.hypot(a[0]-b[0],a[1]-b[1])<3) return;
+    const lo=Math.floor(Math.min(a[1],b[1])/64),hi=Math.floor(Math.max(a[1],b[1])/64);
+    if (hi-lo>100) {large.push([a,b]);return;}
+    for(let y=lo;y<=hi;y++){if(!rows.has(y))rows.set(y,[]);rows.get(y).push([a,b]);}
+  }
+  for(const e of objects) {
+    if(e.type!==2||e.b[0]>bounds[2]||e.b[2]<bounds[0]||e.b[1]>bounds[3]||e.b[3]<bounds[1])continue;
+    const obj=F.FPDFPage_GetObject(pg,e.i);
+    if(!F.FPDFPageObj_GetMatrix(obj,ptr))continue;
+    const [a,b,c,d,x,y]=new Float32Array(M.HEAPU8.buffer,ptr,6);
+    let last,first;
+    for(let n=0,count=F.FPDFPath_CountSegments(obj);n<count;n++) {
+      const seg=F.FPDFPath_GetPathSegment(obj,n);
+      if(!seg || !F.FPDFPathSegment_GetPoint(seg,ptr,ptr+4))continue;
+      const [u,v]=new Float32Array(M.HEAPU8.buffer,ptr,2),p=[a*u+c*v+x,b*u+d*v+y];
+      const type=F.FPDFPathSegment_GetType(seg);
+      if(type===2)first=p;
+      else if(type===0 && last)add(last,p);
+      if(first && F.FPDFPathSegment_GetClose(seg))add(p,first);
+      last=p;
+    }
+  }
+  return (a,b)=>{
+    const lo=Math.floor(Math.min(a[1],b[1])/64),hi=Math.floor(Math.max(a[1],b[1])/64);
+    for(let y=lo;y<=hi;y++)if(rows.get(y)?.some(rule=>intersectsRule(a,b,rule)))return true;
+    return large.some(rule=>intersectsRule(a,b,rule));
+  };
+}
+export function indexTextBlocks(F,M,pg,objects) {
+  const byId=new Map(), bins=new Map(),ptr=M.wasmExports.malloc(24);
+  try {
+    for(const entry of objects) {
+      if(entry.type!==1) continue;
+      const obj=F.FPDFPage_GetObject(pg,entry.i);
+      if(!F.FPDFPageObj_GetMatrix(obj,ptr))continue;
+      const m=Array.from(new Float32Array(M.HEAPU8.buffer,ptr,6));
+      const sx=Math.hypot(m[0],m[1]),sy=Math.hypot(m[2],m[3]);
+      if(!(sx>0 && sy>0) || !F.FPDFTextObj_GetFontSize(obj,ptr))continue;
+      const size=new Float32Array(M.HEAPU8.buffer,ptr,1)[0]*sy;
+      if(!(size>0 && Number.isFinite(size)))continue;
+      const key=String(!!entry.invisible)+':'+((Math.round(Math.atan2(m[1],m[0])*180/Math.PI)+360)%360);
+      let bin=bins.get(key);
+      if(!bin){bin={axis:[m[0]/sx,m[1]/sx],parts:[]};bins.set(key,bin);}
+      const axis=bin.axis,normal=[-axis[1],axis[0]],origin=m.slice(4),b=entry.b;
+      const [left,right]=extent(b,axis);
+      bin.parts.push({i:entry.i,entry,b,origin,matrix:m,size,base:project(origin,normal),left,right,
+        center:[(b[0]+b[2])/2,(b[1]+b[3])/2]});
+    }
+    let bounds=null;
+    for(const bin of bins.values())if(bin.parts.length>1)for(const p of bin.parts)bounds=bounds?unionBox(bounds,p.b):p.b;
+    const barrier=bounds?readRules(F,M,pg,objects,ptr,bounds):()=>false;
+    for(const {parts,axis} of bins.values()) {
+      let row=[];
+      function finish(){
+        let line;
+        for(const p of row.sort((a,b)=>a.left-b.left)){
+          const prev=line?.parts.at(-1),em=prev?Math.min(prev.size,p.size):p.size;
+          const gap=prev?p.left-prev.right:0;
+          if(!prev || gap>1.25*em || gap<-.45*em || Math.max(p.size,prev.size)>1.45*em || barrier(prev.center,p.center)){
+            line={i:p.i,type:1,b:[...p.b],parts:[],axis,base:p.base,invisible:!!p.entry.invisible};
+          }
+          line.parts.push(p);line.b=unionBox(line.b,p.b);byId.set(p.i,line);
+        }
+        row=[];
+      }
+      for(const p of parts.sort((a,b)=>b.base-a.base || a.left-b.left)){
+        if(row.length && Math.abs(row[0].base-p.base)>.25*Math.min(row[0].size,p.size))finish();
+        row.push(p);
+      }
+      finish();
+    }
+    pageIndexes.set(objects,{byId,barrier});
+  } finally { M.wasmExports.free(ptr); }
+}
+export function textBlock(objects,hit){return hit && !hit.isA && pageIndexes.get(objects)?.byId.get(hit.i);}
+export function displayBlocks(objects) {
+  return objects.flatMap(hit=>{const b=textBlock(objects,hit);return b?(hit.i===b.i?[b]:[]):[hit];});
+}
+export function hitBlock(objects,inside) {
+  for(let i=objects.length-1;i>=0;i--){const hit=objects[i],b=textBlock(objects,hit);if(b?.invisible && inside(b.b))return hit;}
+  for(let i=objects.length-1;i>=0;i--){const hit=objects[i],b=textBlock(objects,hit);if(inside(b?.b||hit.b))return hit;}
+  return null;
+}
+export function expandHits(objects,hits) {
+  const seen=new Set(),expanded=[];
+  for(const hit of hits){
+    for(const part of textBlock(objects,hit)?.parts.map(p=>p.entry)||[hit]){
+      const key=part.isA?'a'+part.a:part.i;
+      if(!seen.has(key)){seen.add(key);expanded.push(part);}
+    }
+  }
+  return expanded;
+}
+export function selectedLines(objects,hits){
+  const lines=[...new Set(hits.map(h=>textBlock(objects,h)))];
+  if(!lines.length || lines.some(l=>!l || project(l.axis,lines[0].axis)<.999 || l.invisible!==lines[0].invisible))return [];
+  lines.sort((a,b)=>b.base-a.base);
+  for(let i=1;i<lines.length;i++){
+    const a=lines[i-1].parts[0],b=lines[i].parts[0];
+    if(Math.abs(a.base-b.base)<.35*Math.min(a.size,b.size) || pageIndexes.get(objects).barrier(a.center,b.center))return [];
+  }
+  return lines;
+}
+export function readBlockContent(F,M,pg,lines,fontName) {
+  const tp=F.FPDFText_LoadPage(pg),ptr=M.wasmExports.malloc(24),decoder=new TextDecoder('utf-16le');
+  if(!tp){M.wasmExports.free(ptr);throw Error('텍스트를 읽을 수 없습니다.');}
+  try{
+    const lookup=new Map();
+    const result=lines.map(line=>{
+      let text='',prev;
+      const parts=line.parts.map(p=>{
+        const obj=F.FPDFPage_GetObject(pg,p.i),len=F.FPDFTextObj_GetText(obj,tp,0,0);
+        let str='';
+        if(len>2){const tmp=M.wasmExports.malloc(len);try{F.FPDFTextObj_GetText(obj,tp,tmp,len);str=decoder.decode(M.HEAPU8.subarray(tmp,tmp+len)).replace(/\0+$/,'').replace(/[\r\n]+$/,'');}finally{M.wasmExports.free(tmp);}}
+        const font=F.FPDFTextObj_GetFont(obj),family=fontName(F,M,font),bold=F.FPDFFont_GetWeight(font)>=600||/bold/i.test(family);
+        const color=F.FPDFPageObj_GetFillColor(obj,ptr,ptr+4,ptr+8,ptr+12)?Array.from(new Uint32Array(M.HEAPU8.buffer,ptr,4),v=>v/255):[0,0,0,1];
+        if(prev && p.left-prev.right>.21*Math.min(prev.size,p.size) && !/\s$/.test(text) && !/^\s/.test(str))text+=' ';
+        const start=text.length;text+=str;prev=p;
+        const part={...p,text:str,start,end:text.length,family,bold,color,chars:[]};lookup.set(obj,part);return part;
+      });
+      return {...line,text,parts};
+    });
+    for(let i=0,count=F.FPDFText_CountChars(tp);i<count;i++){
+      const p=lookup.get(F.FPDFText_GetTextObject(tp,i));
+      if(!p || !F.FPDFText_GetCharOrigin(tp,i,ptr,ptr+8))continue;
+      const unicode=F.FPDFText_GetUnicode(tp,i);if(!unicode || unicode>0x10ffff || unicode<32)continue;
+      const [x,y]=new Float64Array(M.HEAPU8.buffer,ptr,2);
+      p.chars.push({ch:String.fromCodePoint(unicode),x,y});
+    }
+    return result;
+  }finally{F.FPDFText_ClosePage(tp);M.wasmExports.free(ptr);}
+}
+
+function commonEdges(before,after){
+  let left=0,right=0;
+  while(left<before.length && left<after.length && before[left]===after[left])left++;
+  while(right<before.length-left && right<after.length-left && before.at(-right-1)===after.at(-right-1))right++;
+  if(left && /[\uD800-\uDBFF]/.test(before[left-1]))left--;
+  if(right && /[\uDC00-\uDFFF]/.test(before[before.length-right]))right--;
+  return [left,right];
+}
+function fontScale(p){return Math.hypot(...p.matrix.slice(0,2))/Math.hypot(...p.matrix.slice(2,4));}
+function median(values){const v=values.slice().sort((a,b)=>a-b);return v.length?v[(v.length-1)>>1]:0;}
+function measureTracking(line,part,width) {
+  const samples=[],axis=line.axis,scale=fontScale(part);
+  let last=null;
+  for(const p of line.parts){
+    if(p.family!==part.family || p.bold!==part.bold || Math.abs(p.size-part.size)>.01 || Math.abs(scale-fontScale(p))>.01){last=null;continue;}
+    if(last && p.start!==last.part.end)last=null;
+    for(const char of p.chars){
+      if(last){
+        const advance=((char.x-last.x)*axis[0]+(char.y-last.y)*axis[1])/scale;
+        const extra=advance-width(last.ch);
+        if(Math.abs(extra)<part.size*.75)samples.push(extra);
+      }
+      last={...char,part:p};
+    }
+  }
+  return median(samples);
+}
+function textLeading(lines){
+  const gaps=lines.slice(1).map((line,i)=>lines[i].base-line.base).filter(v=>v>.01);
+  return median(gaps)||lines[0].parts[0].size*1.2;
+}
+export async function writeInlineLines(lines,value,options){
+  const {bytes,index,pdf,withDocument,removeText,saveCopy,fetchFont,resolveFont,makeFontkit,maskFor,searchOnly}=options;
+  const rows=value.replace(/\r\n?/g,'\n').split('\n'),leading=textLeading(lines);
+  const source=await pdf.PDFDocument.load(bytes,{updateMetadata:false});
+  const out=await pdf.PDFDocument.create(),[page]=await out.copyPages(source,[index]);out.addPage(page);
+  const fonts=new Map(),draws=[],removals=new Set(),patches=[];
+  async function fontFor(part,text){
+    const family=part.family.replace(/^[A-Z]{6}\+/,'');
+    const standard=Object.values(pdf.StandardFonts).includes(family) && /^[\u0020-\u007e]*$/.test(text);
+    const key=standard?family:resolveFont(family,text);
+    const id=[key,part.bold,standard].join(':');
+    if(!fonts.has(id)){
+      if(standard)fonts.set(id,await out.embedFont(family));
+      else{
+        const rec=await fetchFont(key,part.bold,text);
+        if(!rec?.bytes)throw Error('편집할 글꼴을 불러오지 못했습니다.');
+        out.registerFontkit(makeFontkit(rec.weight));fonts.set(id,await out.embedFont(rec.bytes,{subset:rec.embedSubset,customName:rec.customName}));
+      }
+    }
+    return fonts.get(id);
+  }
+  for(let row=0;row<Math.max(rows.length,lines.length);row++){
+    const existing=lines[row],line=existing||lines.at(-1),next=rows[row]||'';
+    if(existing && line.text===next)continue;
+    const fresh=!existing,previous=fresh?'':line.text,[prefix,suffix]=commonEdges(previous,next);
+    const boundary=i=>i===0?0:i===previous.length?next.length:i<=prefix?i:i>=previous.length-suffix?next.length-(previous.length-i):next.length-suffix;
+    const parts=fresh?[line.parts[0]]:line.parts;
+    const rowKey=new Map();let dx=0;
+    for(let j=0;j<parts.length;j++){
+      const p=parts[j],end=parts[j+1]?.start??previous.length;
+      const old=fresh?'':previous.slice(p.start,end),text=fresh?next:next.slice(boundary(p.start),boundary(end));
+      if(!fresh && old===text && Math.abs(dx)<.001)continue;
+      const append=!fresh && !line.invisible && j===parts.length-1 && Math.abs(dx)<.001 && old && text.startsWith(old) && p.chars.at(-1)?.ch===Array.from(old).at(-1);
+      if(!fresh && !append)removals.add(p.i);
+      const font=await fontFor(p,text+old+(line.parts.some(v=>/[^\x20-\x7e]/.test(v.text))?'한':''));
+      const width=s=>{try{return font.widthOfTextAtSize(s,p.size);}catch{return NaN;}};
+      const shape=[font.name,p.family,p.size,fontScale(p)].join(':');
+      if(!rowKey.has(shape))rowKey.set(shape,measureTracking(line,p,width));
+      const tracking=rowKey.get(shape),scale=fontScale(p);
+      let x=p.origin[0]+line.axis[0]*dx,y=p.origin[1]+line.axis[1]*dx;
+      if(fresh){const drop=(row-lines.length+1)*leading;x+=line.axis[1]*drop;y-=line.axis[0]*drop;}
+      let outputText=text;
+      if(append){
+        const last=p.chars.at(-1), advances=[];
+        for(let n=0;n<p.chars.length-1;n++)if(p.chars[n].ch===last.ch){
+          const before=p.chars[n],after=p.chars[n+1];
+          const advance=(after.x-before.x)*line.axis[0]+(after.y-before.y)*line.axis[1];
+          if(advance>0)advances.push(advance);
+        }
+        const advance=advances.length?median(advances):(width(last.ch)+tracking)*scale;
+        x=last.x+line.axis[0]*advance;y=last.y+line.axis[1]*advance;outputText=text.slice(old.length);
+      }
+      let color=p.color;
+      if(!fresh && line.invisible && !searchOnly) {
+        const patch=await maskFor(p);
+        if(!patch){const error=Error('이 영역은 스캔 배경과 글자를 분리하기 어렵습니다.');error.searchFallback=true;throw error;}
+        patches.push(patch);color=[...patch.color.map(c=>c/255),1];
+      }
+      if(line.invisible && !searchOnly && !color[3])color=[0,0,0,1];
+      if(outputText.trim())draws.push({p,x,y,font,text:outputText,tracking,color,hidden:line.invisible && searchOnly,top:line.invisible,at:fresh?Math.max(...line.parts.map(v=>v.i)):p.i});
+      const advance=s=>(width(s)+Array.from(s).length*tracking)*scale;
+      dx+=advance(text)-advance(old);
+    }
+  }
+  for(const patch of patches){
+    page.pushOperators(pdf.pushGraphicsState(),pdf.concatTransformationMatrix(...patch.matrix));
+    if(patch.paper)page.drawRectangle({x:0,y:0,width:1,height:1,color:pdf.rgb(...patch.paper.map(v=>v/255)),borderWidth:0});
+    else page.drawImage(await out.embedPng(patch.png),{x:0,y:0,width:1,height:1});
+    page.pushOperators(pdf.popGraphicsState());
+  }
+  for(const draw of draws){
+    const {p,font,color:[r,g,b,alpha]}=draw,[a,bb,c,d]=p.matrix,sy=Math.hypot(c,d);
+    const name=page.node.newFontDictionary('LineEdit',font.ref);
+    page.pushOperators(pdf.pushGraphicsState());
+    if(alpha<1 && !draw.hidden){
+      const gs=page.node.newExtGState('LineAlpha',out.context.register(out.context.obj({Type:'ExtGState',ca:alpha})));
+      page.pushOperators(pdf.setGraphicsState(gs));
+    }
+    page.pushOperators(pdf.beginText(),pdf.setFillingRgbColor(r,g,b),pdf.setTextRenderingMode(draw.hidden?3:0),
+      pdf.setFontAndSize(name,p.size),pdf.setCharacterSpacing(draw.tracking),
+      pdf.setTextMatrix(a/sy,bb/sy,c/sy,d/sy,draw.x,draw.y),pdf.showText(font.encodeText(draw.text)),pdf.endText(),pdf.popGraphicsState());
+  }
+  if(patches.length)page.node.delete(pdf.PDFName.of('DaydayPDFOCRVisualEdits'));
+  const prepared=await out.save({useObjectStreams:false});
+  return withDocument(prepared,(F,M,doc)=>{
+    const pg=F.FPDF_LoadPage(doc,0);if(!pg)throw Error('편집 페이지를 열 수 없습니다.');
+    const detached=[];
+    try{
+      const total=F.FPDFPage_CountObjects(pg);
+      for(let n=draws.length-1;n>=0;n--){
+        const draw=draws[n];if(draw.top)continue;
+        const obj=F.FPDFPage_GetObject(pg,total-draws.length+n);
+        if(!obj||F.FPDFPageObj_GetType(obj)!==1||!F.FPDFPage_RemoveObject(pg,obj))throw Error('편집 글자의 순서를 확인하지 못했습니다.');
+        detached.unshift({obj,...draw});
+      }
+      const anchors=new Set([...removals,...detached.map(v=>v.at)]);
+      for(const at of [...anchors].sort((a,b)=>b-a)){
+        const removed=removals.has(at);if(removed)removeText(F,pg,at);
+        for(let j=detached.length-1;j>=0;j--)if(detached[j].at===at){
+          if(!F.FPDFPage_InsertObjectAtIndex(pg,detached[j].obj,at+(removed?0:1)))throw Error('편집 위치를 복원하지 못했습니다.');
+          detached.splice(j,1);
+        }
+      }
+      if(!F.FPDFPage_GenerateContent(pg))throw Error('텍스트 변경을 반영하지 못했습니다.');
+    }finally{for(const item of detached)F.FPDFPageObj_Destroy(item.obj);F.FPDF_ClosePage(pg);}
+    return saveCopy(F,M,doc);
+  });
+}
+
+export function createInlineTextEditor(api){
+  let session=null,opening=0;
+  document.addEventListener('click',event=>{
+    if(!session || !event.target.closest)return;
+    const action=event.target.closest('.dtab,.tabListItem,#btnOrig,#btnReaderMode');
+    if(!action || event.target.closest('.x,.close'))return;
+    const target=event.target;
+    event.preventDefault();event.stopImmediatePropagation();
+    session.finish().then(ok=>{if(ok)target.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,ctrlKey:event.ctrlKey,shiftKey:event.shiftKey,altKey:event.altKey,metaKey:event.metaKey}));});
+  },true);
+  async function scanPatch(page,p){
+    const doc=api.source(page).doc,sheet=await doc.getPage(page.idx+1);
+    const view=sheet.getViewport({scale:3,rotation:0});
+    const ends=[view.convertToViewportPoint(p.b[0],p.b[1]),view.convertToViewportPoint(p.b[2],p.b[3])];
+    const left=Math.floor(Math.min(...ends.map(a=>a[0])))-12,top=Math.floor(Math.min(...ends.map(a=>a[1])))-12;
+    const right=Math.max(...ends.map(a=>a[0])),bottom=Math.max(...ends.map(a=>a[1]));
+    const canvas=document.createElement('canvas'),width=Math.ceil(right-left)+12,height=Math.ceil(bottom-top)+12;
+    if(width<1||height<1||width*height>1600000)return null;
+    canvas.width=width;canvas.height=height;
+    try{
+      await sheet.render({canvasContext:canvas.getContext('2d',{willReadFrequently:true}),viewport:view,transform:[1,0,0,1,-left,-top],background:'#fff'}).promise;
+      const box={x0:Math.min(...ends.map(a=>a[0]))-left,y0:Math.min(...ends.map(a=>a[1]))-top,x1:right-left,y1:bottom-top};
+      return await api.scanAppearance(canvas,box,{convertToPdfPoint:(x,y)=>view.convertToPdfPoint(x+left,y+top)});
+    }finally{canvas.width=canvas.height=0;}
+  }
+  async function edit(k,anchor,explicit=null){
+    if(!anchor||!api.editable())return;
+    if(session && !await session.finish())return;
+    const serial=++opening,ctx=api.context(k),page=ctx.page,src=page.src,idx=page.idx;
+    const valid=()=>api.editable()&&api.valid(ctx)&&page.src===src&&page.idx===idx&&serial===opening;
+    const objects=await api.objects(page);
+    const blocks=selectedLines(objects,explicit?.length?explicit:[anchor]);
+    if(!valid())return;
+    if(!blocks.length){api.toast('같은 칸에서 같은 방향의 글줄을 선택하세요.');return;}
+    const lines=await api.withDocument(api.source(page).bytes,(F,M,doc)=>{
+      const pg=F.FPDF_LoadPage(doc,idx);if(!pg)throw Error('페이지를 열 수 없습니다.');
+      try{return readBlockContent(F,M,pg,blocks,api.fontName);}finally{F.FPDF_ClosePage(pg);}
+    });
+    const {view,rT}=await api.view(page),wrap=document.getElementById('pg'+k);
+    if(!valid()||!wrap)return;
+    const original=lines.map(l=>l.text).join('\n'),first=lines[0].parts[0];
+    const key=api.resolveFont(first.family,original),fontCSS=api.cssFont(key,first.family);
+    await api.ensureFont(key,first.bold,{characters:original});
+    if(!valid()||session||!wrap.isConnected)return;
+    const holder=document.createElement('div'),input=document.createElement('textarea'),note=document.createElement('div');
+    holder.className='origEdit inlineLineEditor';holder.setAttribute('role','group');
+    input.wrap='off';input.spellcheck=false;input.setAttribute('aria-label',api.label(lines.length>1));input.value=original;
+    const measure=document.createElement('canvas').getContext('2d');
+    input.style.fontFamily=fontCSS;input.style.fontWeight=first.bold?'700':'400';
+    input.style.fontSize=first.size+'px';
+    measure.font=input.style.fontWeight+' '+first.size+'px '+fontCSS;
+    const tracking=measureTracking(lines[0],first,ch=>measure.measureText(ch).width);
+    input.style.letterSpacing=tracking+'px';
+    const leading=textLeading(lines),metrics=measure.measureText('Hg한');
+    const ascent=metrics.fontBoundingBoxAscent||first.size*.85,descent=metrics.fontBoundingBoxDescent||first.size*.2;
+    const baseline=(leading-ascent-descent)/2+ascent,sy=Math.hypot(first.matrix[2],first.matrix[3]);
+    input.style.lineHeight=leading+'px';
+    const [a,b,c,d]=first.matrix.map(v=>v/sy),[x,y]=first.origin;
+    const xy=(px,py)=>{const [fx,fy]=api.frac(page,view,rT,px,py);return [fx*wrap.clientWidth,fy*wrap.clientHeight];};
+    function place(){
+      const o=xy(x+c*baseline,y+d*baseline),u=xy(x+c*baseline+a,y+d*baseline+b),v=xy(x+c*baseline-c,y+d*baseline-d);
+      holder.style.transform='matrix('+[u[0]-o[0],u[1]-o[1],v[0]-o[0],v[1]-o[1],o[0],o[1]].join(',')+')';
+    }
+    const widthOf=s=>measure.measureText(s).width+tracking*Array.from(s).length;
+    const minWidth=Math.max(...lines.map(l=>(l.parts.at(-1).right-project(l.parts[0].origin,l.axis))/fontScale(first)));
+    function size(){
+      const rows=input.value.split('\n');
+      input.style.width=Math.ceil(Math.max(minWidth,...rows.map(widthOf),first.size*.5)+2)+'px';
+      input.style.height=Math.ceil(Math.max(rows.length,lines.length)*leading+1)+'px';
+    }
+    let background='#fff';
+    try{
+      const cv=wrap.querySelector('canvas'),area=api.rect(page,view,rT,lines[0].b);
+      const px=Math.min(cv.width-1,Math.max(0,Math.floor(area.l*cv.width)-2)),py=Math.min(cv.height-1,Math.max(0,Math.round((area.t+area.h*.5)*cv.height)));
+      const pixel=cv.getContext('2d').getImageData(px,py,1,1).data;
+      if(pixel[3]>128)background='rgb('+Array.from(pixel.slice(0,3)).join(',')+')';
+    }catch{}
+    input.style.backgroundColor=background;
+    input.style.color=first.entry.invisible?'#161616':'rgb('+first.color.slice(0,3).map(v=>Math.round(v*255)).join(',')+')';
+    note.hidden=true;note.className='inlineLineStatus';note.setAttribute('role','alert');
+    holder.append(input,note);api.clear();wrap.append(holder);
+    let task=null,closed=false,searchOnly=false,dirty=false;
+    const observer=new ResizeObserver(place);observer.observe(wrap);
+    const changes=new MutationObserver(()=>{if(!wrap.isConnected || !api.valid(ctx) || !api.editable())close();});
+    changes.observe(wrap.parentElement.parentElement,{childList:true,subtree:true});
+    function close(){
+      if(closed)return;closed=true;observer.disconnect();changes.disconnect();holder.remove();
+      if(session?.holder===holder)session=null;
+      if(dirty)api.draft(false);
+    }
+    async function commit(){
+      if(closed||!valid()){close();return false;}
+      const value=input.value.normalize('NFC');
+      if(value===original.normalize('NFC')){close();return true;}
+      input.readOnly=true;note.hidden=true;
+      try{
+        const result=await writeInlineLines(lines,value,{...api,bytes:api.source(page).bytes,index:idx,searchOnly,maskFor:p=>scanPatch(page,p)});
+        if(!valid()||closed)return false;
+        const snap=api.snap();
+        if(!await api.swap(page,result,()=>!closed&&valid()))return false;
+        page.idx=0;api.push(snap);close();api.clear();delete wrap.dataset.origGhosts;api.render(wrap);api.thumb(k);api.decorate();return true;
+      }catch(error){
+        if(!closed){
+          note.textContent=error.message;note.hidden=false;
+          if(error.searchFallback){
+            const button=document.createElement('button');button.type='button';button.textContent='검색 글자만 수정';
+            button.onmousedown=e=>e.preventDefault();button.onclick=()=>{searchOnly=true;finish();};note.append(' ',button);
+          }
+          input.readOnly=false;input.focus({preventScroll:true});
+        }
+        return false;
+      }
+    }
+    function finish(){
+      if(!task)task=commit().finally(()=>{task=null;});
+      return task;
+    }
+    session={holder,finish};
+    for(const name of ['mousedown','pointerdown','click','dblclick','contextmenu'])holder.addEventListener(name,e=>e.stopPropagation());
+    input.addEventListener('input',()=>{
+      size();note.hidden=true;searchOnly=false;
+      const changed=input.value.normalize('NFC')!==original.normalize('NFC');
+      if(changed!==dirty){dirty=changed;api.draft(changed);}
+    });
+    input.addEventListener('keydown',e=>{
+      e.stopPropagation();
+      if(e.isComposing||e.keyCode===229)return;
+      if(e.key==='Escape'){e.preventDefault();close();}
+      else if(e.key==='Enter' && (e.ctrlKey||e.metaKey||(!e.shiftKey&&lines.length===1))){e.preventDefault();finish();}
+      else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();finish().then(ok=>{if(ok)api.save();});}
+    });
+    input.addEventListener('blur',e=>{if(!holder.contains(e.relatedTarget) && !closed && !input.readOnly)finish();});
+    place();size();input.focus({preventScroll:true});input.select();
+  }
+  return {edit,settle:()=>session?.finish()??true};
+}

@@ -14,7 +14,11 @@
     <Compile Include="..\Shared\PrintInbox.cs" Link="PrintInbox.cs" />
     <EmbeddedResource Include="$(ReceiverPath)" LogicalName="DaydayPDF.PrintReceiver.exe" Condition="'$(ReceiverPath)' != ''" />
     <EmbeddedResource Include="$(PayloadPath)" LogicalName="DaydayPDF.exe" Condition="'$(PayloadPath)' != ''" />
+    <EmbeddedResource Include="../artifacts/port-monitor/DaydayPDF.PortMonitor.dll" LogicalName="DaydayPDF.PortMonitor.dll" Condition="Exists('../artifacts/port-monitor/DaydayPDF.PortMonitor.dll')" />
     <EmbeddedResource Include="InstallPrinter.ps1" LogicalName="InstallPrinter.ps1" />
     <EmbeddedResource Include="..\PdfFile.ico" LogicalName="DaydayPDF.pdf.ico" />
   </ItemGroup>
+  <Target Name="RequirePortMonitor" BeforeTargets="PrepareForBuild" Condition="'$(PayloadPath)' != '' and !Exists('$(MSBuildProjectDirectory)/../artifacts/port-monitor/DaydayPDF.PortMonitor.dll')">
+    <Error Text="Build the DaydayPDF port monitor before packaging the Windows installer." />
+  </Target>
 </Project>

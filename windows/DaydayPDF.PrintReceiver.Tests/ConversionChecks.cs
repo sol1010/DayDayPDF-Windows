@@ -12,24 +12,56 @@ internal static class ConversionChecks
 {
     internal static async Task CheckEditorDelivery()
     {
-        string name = "DaydayPDF-test-" + Guid.NewGuid().ToString("N");
-        const string file = @"C:\QA\도면 2 (가로).pdf";
-        if (receiver::DaydayPDF.PrintReceiver.Program.ForwardToOpenEditor(file, name))
-            throw new Exception("Absent editor accepted an open request");
-        using var server = new System.IO.Pipes.NamedPipeServerStream(name, System.IO.Pipes.PipeDirection.InOut, 1,
-            System.IO.Pipes.PipeTransmissionMode.Byte, System.IO.Pipes.PipeOptions.Asynchronous | System.IO.Pipes.PipeOptions.CurrentUserOnly);
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        var listen = server.WaitForConnectionAsync(stop.Token);
-        var send = Task.Run(() => receiver::DaydayPDF.PrintReceiver.Program.ForwardToOpenEditor(file, name));
-        await listen;
-        using var reader = new StreamReader(server, leaveOpen: true);
-        using var request = System.Text.Json.JsonDocument.Parse((await reader.ReadLineAsync(stop.Token))!);
-        if (request.RootElement.GetProperty("Action").GetString() != "open" ||
-            request.RootElement.GetProperty("Files")[0].GetString() != file) throw new Exception("Wrong document delivered");
-        using var writer = new StreamWriter(server, leaveOpen: true) { AutoFlush = true };
-        await writer.WriteLineAsync("0");
-        if (!await send.WaitAsync(stop.Token)) throw new Exception("Open request was not delivered");
-        Console.WriteLine("Existing-editor handoff and cold-start fallback passed.");
+        string pipeName = "DaydayPDF-test-" + Guid.NewGuid().ToString("N");
+        string file = Path.Combine(receiver::DaydayPDF.Printing.PrintInbox.Root,
+            $"print_20260101_120000_{Guid.NewGuid():N}.pdf");
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var programTimeout = TimeSpan.FromSeconds(2);
+        void Send(Action<string> launch) =>
+            receiver::DaydayPDF.PrintReceiver.Program.DeliverToEditor(file, pipeName, launch, programTimeout, stop.Token);
+
+        Send(path => receiver::DaydayPDF.Printing.PrintInbox.ConfirmOpen(path));
+        foreach (bool confirm in new[] { false, true })
+        {
+            using var server = new System.IO.Pipes.NamedPipeServerStream(pipeName, System.IO.Pipes.PipeDirection.InOut, 1,
+                System.IO.Pipes.PipeTransmissionMode.Byte, System.IO.Pipes.PipeOptions.Asynchronous | System.IO.Pipes.PipeOptions.CurrentUserOnly);
+            var listening = server.WaitForConnectionAsync(stop.Token);
+            var delivery = Task.Run(() => Send(_ => throw new Exception("Existing editor was launched twice")));
+            await listening;
+            using var reader = new StreamReader(server, leaveOpen: true);
+            using var request = System.Text.Json.JsonDocument.Parse((await reader.ReadLineAsync(stop.Token))!);
+            if (request.RootElement.GetProperty("Files")[0].GetString() != file) throw new Exception("Wrong document");
+            server.Disconnect();
+            if (confirm) receiver::DaydayPDF.Printing.PrintInbox.ConfirmOpen(file);
+            else receiver::DaydayPDF.Printing.PrintInbox.ConfirmOpen(Path.Combine(Path.GetDirectoryName(file)!,
+                $"other_20260101_120000_{Guid.NewGuid():N}.pdf"));
+            try { await delivery; if (!confirm) throw new Exception("Unconfirmed document was acknowledged"); }
+            catch (IOException) when (!confirm) { }
+        }
+        Console.WriteLine("Confirmed cold start, existing tab and missing document acknowledgement.");
+    }
+
+    internal static void ConvertSpoolFile(string spool, string modeFile, string output, uint expected = 1)
+    {
+        using var source = File.OpenRead(spool);
+        var mode = File.ReadAllBytes(modeFile);
+        var pdf = new FileStream(output, FileMode.CreateNew);
+        try
+        {
+            using (pdf)
+            {
+                int pages = receiver::DaydayPDF.PrintReceiver.FastPrinter.ConvertSpool(source, pdf, mode,
+                    settings => receiver::DaydayPDF.PrintReceiver.Paper.From(settings, receiver::DaydayPDF.PrintReceiver.FastPrinter.DeviceCaps(settings)), expected, default);
+                if (pages != expected) throw new IOException($"Expected {expected} pages, converted {pages}");
+            }
+            Console.WriteLine("Converted with the fast vector renderer");
+        }
+        catch (InvalidDataException)
+        {
+            File.Delete(output);
+            Replay(spool, modeFile, output);
+            Console.WriteLine("Converted with Windows EMF replay");
+        }
     }
 
     internal static void Replay(string spool, string modeFile, string output)
@@ -83,8 +115,43 @@ internal static class ConversionChecks
             var polygon = Page(occupied);
             if (!ReferenceEquals(polygon, Prepare(polygon))) throw new Exception("Nonempty polygon removed");
         }
+        var dib = new byte[132];
+        void Field(int offset, int value) => BinaryPrimitives.WriteInt32LittleEndian(dib.AsSpan(offset), value);
+        Field(0, 81); Field(4, dib.Length); Field(24, 1); Field(28, 1); Field(40, 8); Field(44, 1);
+        Field(48, 80); Field(52, 48); Field(56, 128); Field(60, 4); Field(68, 0xCC0020);
+        Field(72, 8); Field(76, 1); Field(80, 40); Field(84, 8); Field(88, 1); Field(92, 0x10001);
+        Field(124, 0xFFFFFF); dib[128] = 0xAA;
+        var unmasked = Page(dib);
+        BinaryPrimitives.WriteInt32LittleEndian(unmasked.AsSpan(72), 10);
+        BinaryPrimitives.WriteInt32LittleEndian(unmasked.AsSpan(76), 10);
+        using var bitmapPdf = new MemoryStream();
+        var pdf = new receiver::DaydayPDF.PrintReceiver.VectorPdf(bitmapPdf);
+        pdf.Start();
+        new receiver::DaydayPDF.PrintReceiver.EmfPage(pdf, new(10, 10, 10, 10, "q 1 0 0 -1 0 10 cm\n"))
+            .Render(new MemoryStream(unmasked), unmasked.Length, default);
+        pdf.Finish();
+        bitmapPdf.Position = 0;
+        using var document = PdfReader.Open(bitmapPdf, PdfDocumentOpenMode.Import);
+        if (document.PageCount != 1 || document.Pages[0].Resources.Elements.GetDictionary("/XObject")?.Elements.Count != 1)
+            throw new Exception("Unclipped monochrome bitmap missing from output");
+
+        var move = new byte[16]; move[0] = 27; move[4] = 16; move[8] = 1; move[12] = 1;
+        var lines = new byte[44]; lines[0] = 89; lines[4] = 44; lines[24] = 4;
+        short[] corners = [7, 1, 7, 7, 1, 7, 1, 1];
+        Buffer.BlockCopy(corners, 0, lines, 28, 16);
+        var stroke = new byte[24]; stroke[0] = 64; stroke[4] = 24;
+        var border = Page([59,0,0,0,8,0,0,0], move, lines, [61,0,0,0,8,0,0,0], [60,0,0,0,8,0,0,0], stroke);
+        try
+        {
+            new receiver::DaydayPDF.PrintReceiver.EmfPage(pdf, new(0, 0, 10, 10, "q\n"))
+                .Render(new MemoryStream(border), border.Length, default);
+            throw new Exception("Visible border accepted as an empty fast page");
+        }
+        catch (InvalidDataException) { }
+        if (!ReferenceEquals(border, Prepare(border))) throw new Exception("Native border replay changed");
+
         byte[] drawing = Prepare(Page(Escape("GpPBeg1\r\n0 0 0 SC 5 setlinewidth 8 setmiterlimit NP 0 0 m 10 "),
-            Escape("10 l stroke\r\nGSE\r\n")));
+            Escape("10 l stroke 20 20 m 30 30 l stroke\r\nGSE\r\n")));
         List<int> types = [];
         for (int at = 0; at < drawing.Length; at += BitConverter.ToInt32(drawing, at + 4))
         {
@@ -92,7 +159,7 @@ internal static class ConversionChecks
             types.Add(type);
             if (type == 58 && BitConverter.ToInt32(drawing, at + 8) != 8) throw new Exception("Incorrect wire miter limit");
         }
-        if (!types.Contains(64) || types.Contains(106) || types.Count != BitConverter.ToInt32(drawing, 52) ||
+        if (types.Count(t => t == 59) != 2 || types.Count(t => t == 64) != 2 || types.Contains(106) || types.Count != BitConverter.ToInt32(drawing, 52) ||
             drawing.Length != BitConverter.ToInt32(drawing, 48)) throw new Exception("Vector playback stream incomplete");
         foreach (var invalid in new[] { "GpPBeg1\r\nNP 0 0 m", "GpPBeg1\r\nunknown\r\nGSE\r\n" })
         {
@@ -114,6 +181,21 @@ internal static class ConversionChecks
         BinaryPrimitives.WriteInt16LittleEndian(mode.AsSpan(80), 3210);
         BinaryPrimitives.WriteInt16LittleEndian(mode.AsSpan(82), 2160);
         int[] caps = [2400, 3200, 300, 300, 2550, 3300, 75, 50];
+        BinaryPrimitives.WriteInt16LittleEndian(mode.AsSpan(84), 100);
+        var deviceMode = (byte[])mode.Clone();
+        BinaryPrimitives.WriteInt32LittleEndian(deviceMode.AsSpan(72), 0);
+        var paper = receiver::DaydayPDF.PrintReceiver.Paper.From(deviceMode, caps);
+        string top = receiver::DaydayPDF.PrintReceiver.VectorPdf.Num(paper.Height - 12);
+        if (paper.Matrix != $"q 0.24 0 0 -0.24 18 {top} cm\n")
+            throw new Exception("Printable origin or physical scale changed");
+        var a4 = (byte[])mode.Clone();
+        BinaryPrimitives.WriteInt16LittleEndian(a4.AsSpan(78), 9);
+        BinaryPrimitives.WriteInt16LittleEndian(a4.AsSpan(76), 2);
+        var edge = receiver::DaydayPDF.PrintReceiver.Paper.From(a4, [7016, 4958, 600, 600, 7017, 4958, 1, 0]);
+        var cm = edge.Matrix.Split(' ');
+        double M(int i) => double.Parse(cm[i], System.Globalization.CultureInfo.InvariantCulture);
+        if (M(5) <= 0 || Math.Abs(M(5) + 7016 * M(1) - edge.Width) > .00001 ||
+            Math.Abs(M(6) + 4958 * M(4)) > .00001) throw new Exception("A4 printable edge crosses the page");
         var mapping = ReplaySheet.Map(mode, caps, caps) ?? throw new Exception("Custom media not corrected");
         string path = Path.Combine(Path.GetTempPath(), $"Dayday-print-test-{Guid.NewGuid():N}.pdf");
         try

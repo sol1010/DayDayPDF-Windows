@@ -94,6 +94,7 @@ import { createSearchViewFeature } from './features/search-view/search-view.js';
 import { createOverlayEditorFeature } from './features/overlay-editor/overlay-editor.js';
 import { createImageHandlingFeature } from './features/image-handling/image-handling.js';
 import { pdfObjectBounds, transformPdfObject } from './features/original-editor/object-bounds.js';
+import { indexTextBlocks, textBlock, displayBlocks, hitBlock, expandHits, createInlineTextEditor } from './features/original-editor/inline-text-editor.js';
 import { createOriginalSourceEditor } from './features/original-editor/original-source-editor.js';
 import {
   isInvisiblePdfText, ocrPdfItemBounds, removeTextForReplacement,
@@ -998,6 +999,7 @@ function handleSafeSaveKeydown(e) {
 let closingEditedDocument = null;
 async function closeDoc(d, ev) {
   if (ev) ev.stopPropagation();
+  if (d === editorStore.activeDocument && document.querySelector('.inlineLineEditor') && !await inlineTextEditor.settle()) return false;
   if (d.dirty) {
     if (closeDocResolve || closingEditedDocument || !editorStore.documents.includes(d)) return false;
     closingEditedDocument = d;
@@ -1332,6 +1334,9 @@ function tabDragWantsDetach(tabRect, pointerY, gap = 30) {
   return pointerY <= tabRect.top - gap || pointerY >= tabRect.bottom + gap;
 }
 
+let inlineDraftDocument = null;
+function documentHasEdits(doc) { return !!doc && (!!doc.dirty || doc === inlineDraftDocument); }
+
 function publishNativeTabs() {
   const host = window.chrome?.webview;
   if (!host || !window.pdfEditorWindowsContext) return false;
@@ -1343,7 +1348,7 @@ function publishNativeTabs() {
       tabs: editorStore.documents.map(document => ({
         id: String(document.id),
         title: document.name,
-        dirty: !!document.dirty,
+        dirty: documentHasEdits(document),
       })),
     });
     return true;
@@ -1354,7 +1359,7 @@ function publishDesktopDocumentState() {
   if (!desktopViewMode) return false;
   const active = editorStore.activeDocument;
   const title = active?.name || '새 문서';
-  const dirty = !!active?.dirty;
+  const dirty = documentHasEdits(active);
   const hasHistory = !!(active && (active.undoStack?.length || active.redoStack?.length));
   desktopHost.send({ type: 'titleChanged', apiVersion: 4, title });
   desktopHost.send({ type: 'dirtyChanged', apiVersion: 4, dirty, hasHistory });
@@ -4607,12 +4612,17 @@ function syncMixedSelectionUi() {
   positionTextBar();
 }
 async function origPickHit(k, hit, additive) {
-  if (!additive) return origSelect(k, hit ? [hit] : []);
-  if (!hit) return;
-  const hits = origSels.filter(s => s.k === k && !!s.isA === !!hit.isA);
-  const same = s => hit.isA ? s.a === hit.a : s.i === hit.i;
-  const next = hits.some(same) ? hits.filter(s => !same(s)) : [...hits, hit];
-  await origSelect(k, next, true);
+  if (!hit) { if (!additive) await origSelect(k,[]); return; }
+  const ctx = editContext(k), objects = await origObjects(ctx.page);
+  if (!contextValid(ctx)) return;
+  const members = expandHits(objects,[hit]);
+  if (!additive) return origSelect(k,members);
+  const selected = origSels.filter(s => s.k === k && !!s.isA === !!hit.isA);
+  const id = s => s.isA ? 'a'+s.a : s.i;
+  const existing = new Set(selected.map(id)), group = new Set(members.map(id));
+  return origSelect(k,members.every(s => existing.has(id(s)))
+    ? selected.filter(s => !group.has(id(s)))
+    : [...selected,...members.filter(s => !existing.has(id(s)))],true);
 }
 function copyMixedOverlayObjects(objects, page = editorStore.pages[selText.k]) {
   if (!objects.length) return [];
@@ -6335,6 +6345,7 @@ function showObjMenu(x, y, isOrig, polylineContext = null) {
   if (!windowsAccess.current.canEditCurrentDocuments) return;
   const m = $('objMenu');
   objMenuOrig = !!isOrig;
+  m.querySelector('[data-cmd="editParagraph"]').hidden = !isOrig || !selectedOriginalTexts().length;
   objMenuPolylineContext = !isOrig && selText?.obj?.type === 'polyline' ? polylineContext : null;
   objMenuPage = selText ? selText.k : -1;
   objMenuPasteTarget = captureObjectPasteTarget(objMenuPage);
@@ -6696,6 +6707,11 @@ $('objMenu').addEventListener('click', e => {
     objMenuOrig = false;
     const isA = origSels.length && origSels[0].isA;
     switch (mi.dataset.cmd) {
+      case 'editParagraph': {
+        const selected = selectedOriginalTexts();
+        if (selected.length) inlineTextEditor.edit(selected[0].k,selected[0],selected).catch(e=>toast(e.message));
+        break;
+      }
       case 'front': isA ? toast('주석은 순서 변경을 지원하지 않습니다') : origZOrder(true); break;
       case 'back':  isA ? toast('주석은 순서 변경을 지원하지 않습니다') : origZOrder(false); break;
       case 'rot90': isA ? toast('주석은 회전을 지원하지 않습니다') : origRotate90(); break;
@@ -7518,6 +7534,10 @@ async function saveDesktop(forceSaveAs = false, { onComplete = null } = {}) {
     job.controller.abort();
     await job.done.catch(() => {});
   }
+  const doc = editorStore.activeDocument;
+  if (document.querySelector('.inlineLineEditor') && (!await inlineTextEditor.settle() || doc !== editorStore.activeDocument)) {
+    onComplete?.(false); return;
+  }
   if (!editorStore.pages.length || desktopSaveTransfers.size) { onComplete?.(false); return; }
   if (activeDocLocked()) { lockNotice(); onComplete?.(false); return; }
   spin(true, 'PDF 저장 중...');
@@ -7633,7 +7653,10 @@ async function buildPrintPdf(list, name) {
       (!metadata.info.Title && !metadata.metadata?.get('dc:title')))) return original;
   return withPrintTitle(PDFLib, original, name);
 }
-function openPrintDialog(forceSelected) { return printDialog.open(forceSelected); }
+function openPrintDialog(forceSelected) {
+  if (document.querySelector('.inlineLineEditor')) return Promise.resolve(inlineTextEditor.settle()).then(ok => ok && printDialog.open(forceSelected));
+  return printDialog.open(forceSelected);
+}
 function updatePrintPreview() { return printDialog.update(); }
 
 async function renderImages(list, scale, type = 'image/jpeg', q = 0.9, monochrome = false) {
@@ -9933,14 +9956,14 @@ async function withRegionSource(bytes, callback) {
   }
 }
 
-function saveFlattenedPdf(F, M, doc) {
+function savePdfiumCopy(F, M, doc) {
   const writer = F.PDFiumExt_OpenFileWriter();
   let ptr = 0;
   try {
-    if (!F.PDFiumExt_SaveAsCopy(doc, writer)) throw new Error('주석 복사 실패');
+    if (!F.PDFiumExt_SaveAsCopy(doc, writer)) throw new Error('PDF 사본 저장 실패');
     const size = F.PDFiumExt_GetFileWriterSize(writer);
     ptr = M.wasmExports.malloc(size);
-    if (!ptr) throw new Error('주석을 복사할 메모리가 부족합니다');
+    if (!ptr) throw new Error('PDF를 복사할 메모리가 부족합니다');
     F.PDFiumExt_GetFileWriterData(writer, ptr, size);
     return M.HEAPU8.slice(ptr, ptr + size);
   } finally { if (ptr) M.wasmExports.free(ptr); F.PDFiumExt_CloseFileWriter(writer); }
@@ -9957,7 +9980,7 @@ async function flattenPrintAnnotations(bytes, indices, signal) {
         if (!F.FPDFPage_Flatten(page, 1)) throw new Error('인쇄용 주석을 적용하지 못했습니다');
       } finally { F.FPDF_ClosePage(page); }
     }
-    return saveFlattenedPdf(F, M, doc);
+    return savePdfiumCopy(F, M, doc);
   });
 }
 
@@ -9984,7 +10007,7 @@ async function flattenRegionAnnotations(bytes, synthesize) {
       }
       if (!F.FPDFPage_Flatten(page, 0)) throw new Error('주석 표시를 고정할 수 없습니다');
     } finally { if (page) F.FPDF_ClosePage(page); }
-    return { bytes: saveFlattenedPdf(F, M, doc), appearances };
+    return { bytes: savePdfiumCopy(F, M, doc), appearances };
   });
 }
 
@@ -10821,6 +10844,7 @@ async function origScanBatch(src, idxs) {
             }
             F.FPDFPage_CloseAnnot(a);
           }
+          indexTextBlocks(F,M,pg,objs);
           origCache.set(src + ':' + idx, objs);
           annotCache.set(src + ':' + idx, annots);
         } finally { F.FPDF_ClosePage(pg); }
@@ -11095,7 +11119,7 @@ async function origDecorate(wrap) {
       g.style.width = (rr.w * 100) + '%'; g.style.height = (rr.h * 100) + '%';
       frag.appendChild(g);
     };
-    for (const o of objs) mk(o, 'origGhost', 'i');
+    for (const o of displayBlocks(objs)) mk(o, 'origGhost', 'i');
     for (const o of annots) mk(o, 'origGhost ann', 'a');
     wrap.querySelectorAll('.origGhost').forEach(g => g.remove());
     origHovG = null;
@@ -11117,8 +11141,10 @@ viewer.addEventListener('mousemove', e => {
     const inB = b => px >= b[0] - 2 && px <= b[2] + 2 && py >= b[1] - 2 && py <= b[3] + 2;
     if (cachedA) for (let i = cachedA.length - 1; i >= 0; i--)  
       if (inB(cachedA[i].b)) { hit = cachedA[i]; break; }
-    if (!hit && cached) for (let i = cached.length - 1; i >= 0; i--)
-      if (inB(cached[i].b)) { hit = cached[i]; break; }
+    if (!hit && cached) {
+      const member = hitBlock(cached,inB);
+      hit = textBlock(cached,member) || member;
+    }
   }
   const g = hit ? wrap.querySelector(hit.isA
     ? `.origGhost.ann[data-a="${hit.a}"]` : `.origGhost[data-i="${hit.i}"]`) : null;
@@ -11179,9 +11205,7 @@ async function origHitTest(k, clientX, clientY) {
   const pad = 2;
   const inB = b => px >= b[0] - pad && px <= b[2] + pad && py >= b[1] - pad && py <= b[3] + pad;
   for (let i = annots.length - 1; i >= 0; i--) if (inB(annots[i].b)) return annots[i];
-  for (let i = objs.length - 1; i >= 0; i--) if (objs[i].invisible && inB(objs[i].b)) return objs[i];
-  for (let i = objs.length - 1; i >= 0; i--) if (inB(objs[i].b)) return objs[i];  
-  return null;
+  return hitBlock(objs,inB);
 }
 
 let origSelectionSerial = 0;
@@ -11207,6 +11231,8 @@ async function origSelect(k, hits, keepOverlay = false) {
   const { view, rT } = await origView(p);
   if (serial !== origSelectionSerial || !contextValid(ctx)) return;
   origSels = hits.map(h => ({ k, i: h.i, a: h.a, isA: !!h.isA, sub: h.sub, type: h.type, b: h.b, invisible: h.invisible, ocrItem: h.ocrItem, ocrStyle: h.ocrStyle }));
+  const objects = origCache.get(p.src + ':' + p.idx) || [];
+  const selected = new Set(hits.filter(h => !h.isA).map(h => h.i));
   hits.forEach((h, idx) => {
     const rr = pageRectToDispRect(p, view, rT, h.b);
     const box = document.createElement('div');
@@ -11238,6 +11264,17 @@ async function origSelect(k, hits, keepOverlay = false) {
       ev.preventDefault(); ev.stopPropagation();
       showObjMenu(ev.clientX, ev.clientY, true);
     });
+    const line = textBlock(objects,h);
+    if (line && line.parts.length > 1 && line.parts.every(part => selected.has(part.i))) {
+      box.classList.add('lineMember');
+      if (line.i === h.i && rr.w > 0 && rr.h > 0) {
+        const all = pageRectToDispRect(p,view,rT,line.b), border = document.createElement('div');
+        border.className = 'lineSelection';
+        Object.assign(border.style, {left:100*(all.l-rr.l)/rr.w+'%',top:100*(all.t-rr.t)/rr.h+'%',
+          width:100*all.w/rr.w+'%',height:100*all.h/rr.h+'%'});
+        box.append(border);
+      }
+    }
     wrap.appendChild(box);
     origSelBoxes.push(box);
   });
@@ -12191,7 +12228,7 @@ function origMoveStart(ev) {
         if (hit && contextValid(ctx)) {
           if (e2.shiftKey) await origPickHit(k,hit,true);
           else if (!origSels.some(s => s.isA ? s.a === hit.a && hit.isA : s.i === hit.i && !hit.isA))
-            await origSelect(k,[hit]);
+            await origPickHit(k,hit,false);
         }
       } catch {}
       return;
@@ -12419,6 +12456,35 @@ function origRotateStart(ev, box) {
   };
   window.addEventListener('mousemove', mv);
   window.addEventListener('mouseup', up);
+}
+
+const inlineTextEditor = createInlineTextEditor({
+  editable: () => origMode && windowsAccess.current.canEditCurrentDocuments && !activeDocLocked(),
+  context: editContext, valid: contextValid, objects: origObjects, source: page => sources.get(page.src),
+  view: origView, frac: pagePtToFrac, rect: pageRectToDispRect, toast, clear: origClearSel,
+  snap: makeSnap, push: pushSnap, swap: origSwapSource, render: enqueueRender,
+  thumb: scheduleThumbRefresh, decorate: origDecorateVisible, save: saveAll,
+  draft: changed => {
+    inlineDraftDocument = changed ? editorStore.activeDocument : null;
+    publishDesktopDocumentState();
+  },
+  fontName: readPdfiumFontName, ensureFont: ensureScreenFont, fetchFont: fetchPdfFontRecord,
+  cssFont: (key,family) => /Helvetica|Arial/i.test(family) ? 'Arial,sans-serif' :
+    /Times(?:NewRoman|-Roman|$)/i.test(family) ? 'Times New Roman,serif' :
+    /Courier/i.test(family) ? 'Courier New,monospace' : FONTS[key]?.css || 'sans-serif',
+  resolveFont: (family,text) => {
+    const local = fontCatalog.find(face => face.source === 'installed' &&
+      [face.systemName,face.label,...(face.aliases || [])].some(name=>name?.toLowerCase() === family.toLowerCase()));
+    return local && (local.supportsKo || !/[가-힣]/u.test(text)) ? local.key : resolveEditablePdfFont(family,text).key;
+  },
+  makeFontkit: weight => createAlignedSubsetFontkit(fontkit,{weight}), pdf: pdfLib.raw,
+  withDocument: withPdfiumDoc, removeText: removeTextForReplacement, saveCopy: savePdfiumCopy,
+  scanAppearance: async (...args) => (await loadEditorDocumentRuntime()).scanAppearance(...args),
+  label: multi => uiText(multi ? '문단 편집' : '한 줄 편집')
+});
+
+function selectedOriginalTexts() {
+  return origSels.filter(s => !s.isA && s.type === 1);
 }
 
 async function origEditText(k, hit) {
@@ -12734,7 +12800,7 @@ viewer.addEventListener('mousedown', ev => {
             return;
           }
         }
-        await origSelect(k, hits);
+        await origSelect(k, expandHits(objs,hits));
         if (!hits.length) toast('영역 안에 원본 오브젝트가 없습니다');
       } catch (e) { console.error(e); }
     },
@@ -12755,7 +12821,9 @@ viewer.addEventListener('dblclick', async e => {
     if (!hit) return;
     if (hit.isA) { toast('주석 내용 수정은 지원하지 않습니다 — 이동·크기·색·삭제만 가능'); return; }
     if (hit.type !== 1) { toast('텍스트 오브젝트만 내용을 수정할 수 있습니다'); return; }
-    await origEditText(k, hit);
+    const selected = selectedOriginalTexts();
+    const paragraph = selected.length > 1 && selected.some(s => s.k === k && s.i === hit.i);
+    await inlineTextEditor.edit(k, hit, paragraph ? selected : null);
   } catch (err) {
     console.error(err);
     toast('텍스트 수정 실패: ' + (err.message || err).toString().slice(0, 60), 3000);
@@ -13402,14 +13470,14 @@ function handleDesktopHostCommand(message) {
       const active = editorStore.activeDocument;
       desktopHost.send({
         type: 'flush-done', apiVersion: 4, requestId: message.requestId || null,
-        dirty: !!active?.dirty,
+        dirty: documentHasEdits(active),
         hasHistory: !!(active && (active.undoStack?.length || active.redoStack?.length)),
       });
     })().catch(error => {
       console.error(error);
       desktopHost.send({
         type: 'flush-done', apiVersion: 4, requestId: message.requestId || null,
-        dirty: !!editorStore.activeDocument?.dirty,
+        dirty: documentHasEdits(editorStore.activeDocument),
         hasHistory: !!(editorStore.activeDocument &&
           (editorStore.activeDocument.undoStack?.length || editorStore.activeDocument.redoStack?.length)),
         error: String(error?.message || error),
@@ -13527,7 +13595,7 @@ const pdfEditorHostApi = Object.freeze({
   setAccessPolicy: policy => setWindowsAccessPolicy(policy),
   getDocumentState: () => ({
     title: editorStore.activeDocument?.name || '새 문서',
-    dirty: !!editorStore.activeDocument?.dirty,
+    dirty: documentHasEdits(editorStore.activeDocument),
     hasDocument: !!editorStore.activeDocument,
     docPath: editorStore.activeDocument?.docPath || null,
   }),
