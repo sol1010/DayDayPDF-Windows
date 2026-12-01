@@ -126,22 +126,24 @@ export function selectedLines(objects,hits){
   }
   return lines;
 }
-export function readBlockContent(F,M,pg,lines,fontName) {
+export function readBlockContent(F,M,pg,lines,readFace) {
   const tp=F.FPDFText_LoadPage(pg),ptr=M.wasmExports.malloc(24),decoder=new TextDecoder('utf-16le');
   if(!tp){M.wasmExports.free(ptr);throw Error('텍스트를 읽을 수 없습니다.');}
   try{
-    const lookup=new Map();
+    const lookup=new Map(), faces=new Map();
     const result=lines.map(line=>{
       let text='',prev;
       const parts=line.parts.map(p=>{
         const obj=F.FPDFPage_GetObject(pg,p.i),len=F.FPDFTextObj_GetText(obj,tp,0,0);
         let str='';
         if(len>2){const tmp=M.wasmExports.malloc(len);try{F.FPDFTextObj_GetText(obj,tp,tmp,len);str=decoder.decode(M.HEAPU8.subarray(tmp,tmp+len)).replace(/\0+$/,'').replace(/[\r\n]+$/,'');}finally{M.wasmExports.free(tmp);}}
-        const font=F.FPDFTextObj_GetFont(obj),family=fontName(F,M,font),bold=F.FPDFFont_GetWeight(font)>=600||/bold/i.test(family);
+        const font=F.FPDFTextObj_GetFont(obj);
+        if (!faces.has(font)) faces.set(font, readFace(F,M,font));
+        const face=faces.get(font), family=face.family, bold=face.weight>=600;
         const color=F.FPDFPageObj_GetFillColor(obj,ptr,ptr+4,ptr+8,ptr+12)?Array.from(new Uint32Array(M.HEAPU8.buffer,ptr,4),v=>v/255):[0,0,0,1];
         if(prev && p.left-prev.right>.21*Math.min(prev.size,p.size) && !/\s$/.test(text) && !/^\s/.test(str))text+=' ';
         const start=text.length;text+=str;prev=p;
-        const part={...p,text:str,start,end:text.length,family,bold,color,chars:[]};lookup.set(obj,part);return part;
+        const part={...p,text:str,start,end:text.length,face,family,bold,color,chars:[]};lookup.set(obj,part);return part;
       });
       return {...line,text,parts};
     });
@@ -192,25 +194,62 @@ export async function writeInlineLines(lines,value,options){
   const rows=value.replace(/\r\n?/g,'\n').split('\n'),leading=textLeading(lines);
   const source=await pdf.PDFDocument.load(bytes,{updateMetadata:false});
   const out=await pdf.PDFDocument.create(),[page]=await out.copyPages(source,[index]);out.addPage(page);
-  const fonts=new Map(),draws=[],removals=new Set(),patches=[];
-  async function fontFor(part,text){
-    const family=part.family.replace(/^[A-Z]{6}\+/,'');
-    const standard=Object.values(pdf.StandardFonts).includes(family) && /^[\u0020-\u007e]*$/.test(text);
-    const key=standard?family:resolveFont(family,text);
-    const id=[key,part.bold,standard].join(':');
-    if(!fonts.has(id)){
-      if(standard)fonts.set(id,await out.embedFont(family));
-      else{
-        const rec=await fetchFont(key,part.bold,text);
-        if(!rec?.bytes)throw Error('편집할 글꼴을 불러오지 못했습니다.');
-        out.registerFontkit(makeFontkit(rec.weight));fonts.set(id,await out.embedFont(rec.bytes,{subset:rec.embedSubset,customName:rec.customName}));
-      }
+  const fonts=new Map(), metadata=[], draws=[], removals=new Set(), patches=[];
+  async function fontFor(part,text) {
+    const face=part.face;
+    const local=options.installedFace(face);
+    const embedded=options.sourceCovers(face,text);
+    const standard=/^[\u0020-\u007e]*$/.test(text) && [face.base,face.family].find(name=>Object.values(pdf.StandardFonts).includes(name));
+    const family=face.family.replace(/^[A-Z]{6}\+/,'');
+    const matched=[face.base,family].map(name=>options.catalogFace(name,text)).find(f=>f.match==='exact');
+    const key=matched?.key || resolveFont(family,text);
+    const kind=embedded?'embedded':local?'local':standard?'standard':'catalog';
+    let variants=fonts.get(face);
+    if(!variants){variants=new Map();fonts.set(face,variants);}
+    const cached=variants.get(kind);
+    if(cached){
+      if(cached.sfnt && !options.sourceCovers(cached,text))
+        throw Error('원본 글꼴에 입력한 글자가 없습니다: '+family);
+      return cached.font;
     }
-    return fonts.get(id);
+    let font, sfnt;
+    if(kind==='standard'){
+      font=await out.embedFont(standard);
+    }else{
+      let rec;
+      if(embedded){
+        const openTypeCff=new DataView(face.bytes.buffer,face.bytes.byteOffset).getUint32(0)===0x4f54544f;
+        rec={bytes:face.bytes,openTypeCff,embedSubset:!openTypeCff && !(face.rights & 256)};
+      }else if(local)rec=await options.fetchInstalledFace(local);
+      else{
+        if(!matched && !part.entry.invisible)throw Error('새 글자를 표시할 원본 글꼴이 필요합니다: '+family);
+        rec=await fetchFont(key,part.bold,text);
+      }
+      if(!rec?.bytes)throw Error('편집용 글꼴을 불러오지 못했습니다.');
+      const kit=makeFontkit(face.weight);
+      sfnt=kit.create(rec.bytes);
+      if(kind==='catalog' && !part.entry.invisible){
+        const axis=sfnt.variationAxes?.wght;
+        const sameWeight=axis ? axis.min<=face.weight && face.weight<=axis.max : sfnt['OS/2']?.usWeightClass===face.weight;
+        if(!sameWeight || !!sfnt.italicAngle!==face.italic)
+          throw Error('원본과 같은 스타일의 글꼴이 필요합니다: '+family);
+      }
+      if(!options.sourceCovers({sfnt},text))
+        throw Error('원본 글꼴에 입력한 글자가 없습니다: '+family);
+      out.registerFontkit(kit);
+      font=await out.embedFont(rec.bytes,{subset:rec.embedSubset,customName:rec.customName});
+      if(embedded || local)metadata.push([font,rec]);
+    }
+    variants.set(kind,{font,sfnt});
+    return font;
   }
   for(let row=0;row<Math.max(rows.length,lines.length);row++){
     const existing=lines[row],line=existing||lines.at(-1),next=rows[row]||'';
     if(existing && line.text===next)continue;
+    if(!next && !line.invisible){
+      if(existing)for(const part of line.parts)removals.add(part.i);
+      continue;
+    }
     const fresh=!existing,previous=fresh?'':line.text,[prefix,suffix]=commonEdges(previous,next);
     const boundary=i=>i===0?0:i===previous.length?next.length:i<=prefix?i:i>=previous.length-suffix?next.length-(previous.length-i):next.length-suffix;
     const parts=fresh?[line.parts[0]]:line.parts;
@@ -221,7 +260,7 @@ export async function writeInlineLines(lines,value,options){
       if(!fresh && old===text && Math.abs(dx)<.001)continue;
       const append=!fresh && !line.invisible && j===parts.length-1 && Math.abs(dx)<.001 && old && text.startsWith(old) && p.chars.at(-1)?.ch===Array.from(old).at(-1);
       if(!fresh && !append)removals.add(p.i);
-      const font=await fontFor(p,text+old+(line.parts.some(v=>/[^\x20-\x7e]/.test(v.text))?'한':''));
+      const font=await fontFor(p,text+old);
       const width=s=>{try{return font.widthOfTextAtSize(s,p.size);}catch{return NaN;}};
       const shape=[font.name,p.family,p.size,fontScale(p)].join(':');
       if(!rowKey.has(shape))rowKey.set(shape,measureTracking(line,p,width));
@@ -270,6 +309,7 @@ export async function writeInlineLines(lines,value,options){
       pdf.setTextMatrix(a/sy,bb/sy,c/sy,d/sy,draw.x,draw.y),pdf.showText(font.encodeText(draw.text)),pdf.endText(),pdf.popGraphicsState());
   }
   if(patches.length)page.node.delete(pdf.PDFName.of('DaydayPDFOCRVisualEdits'));
+  for (const [font,record] of metadata) await options.retainMetadata(out,font,record);
   const prepared=await out.save({useObjectStreams:false});
   return withDocument(prepared,(F,M,doc)=>{
     const pg=F.FPDF_LoadPage(doc,0);if(!pg)throw Error('편집 페이지를 열 수 없습니다.');
@@ -298,6 +338,23 @@ export async function writeInlineLines(lines,value,options){
 
 export function createInlineTextEditor(api){
   let session=null,opening=0;
+  async function screenFont(part,text,faces) {
+    const face=part.face, local=api.installedFace(face);
+    const key=api.resolveFont(face.family,text);
+    const fallback=local?JSON.stringify(local.name):api.cssFont(key,face.base||face.family);
+    let family=fallback;
+    if(api.sourceCovers(face,text)){
+      const chars=new Set(text);
+      try{
+        const name='DaydayInline'+crypto.randomUUID().replaceAll('-','');
+        const original=await new FontFace(name,face.bytes,{weight:String(face.weight),
+          style:face.italic?'italic':'normal',unicodeRange:Array.from(chars,ch=>'U+'+ch.codePointAt(0).toString(16)).join(',') || 'U+0-10FFFF'}).load();
+        document.fonts.add(original);faces.push({original,face,chars});family=JSON.stringify(name)+','+fallback;
+      }catch{}
+    }
+    if(!local && family===fallback)await api.ensureFont(key,part.bold,{characters:text});
+    return family;
+  }
   document.addEventListener('click',event=>{
     if(!session || !event.target.closest)return;
     const action=event.target.closest('.dtab,.tabListItem,#btnOrig,#btnReaderMode');
@@ -332,21 +389,49 @@ export function createInlineTextEditor(api){
     if(!blocks.length){api.toast('같은 칸에서 같은 방향의 글줄을 선택하세요.');return;}
     const lines=await api.withDocument(api.source(page).bytes,(F,M,doc)=>{
       const pg=F.FPDF_LoadPage(doc,idx);if(!pg)throw Error('페이지를 열 수 없습니다.');
-      try{return readBlockContent(F,M,pg,blocks,api.fontName);}finally{F.FPDF_ClosePage(pg);}
+      try{return readBlockContent(F,M,pg,blocks,api.readFace);}finally{F.FPDF_ClosePage(pg);}
     });
     const {view,rT}=await api.view(page),wrap=document.getElementById('pg'+k);
     if(!valid()||!wrap)return;
     const original=lines.map(l=>l.text).join('\n'),first=lines[0].parts[0];
-    const key=api.resolveFont(first.family,original),fontCSS=api.cssFont(key,first.family);
-    await api.ensureFont(key,first.bold,{characters:original});
-    if(!valid()||session||!wrap.isConnected)return;
-    const holder=document.createElement('div'),input=document.createElement('textarea'),note=document.createElement('div');
+    const screenFaces=[];
+    const releaseFaces=()=>{for(const item of screenFaces)document.fonts.delete(item.original);};
+    const parts=lines.flatMap(line=>line.parts), samples=new Map(), fonts=new Map();
+    for(const part of parts){
+      if(!samples.has(part.face))samples.set(part.face,{part,chars:new Set()});
+      for(const ch of part.text)samples.get(part.face).chars.add(ch);
+    }
+    try{
+      for(const [face,{part,chars}] of samples)
+        fonts.set(face,await screenFont(part,[...chars].join(''),screenFaces));
+    }catch(error){releaseFaces();throw error;}
+    const fontCSS=fonts.get(first.face);
+    const mixed=parts.some(p=>p.family!==first.family || Math.abs(p.size-first.size)>.01 ||
+      p.face.weight!==first.face.weight || p.face.italic!==first.face.italic);
+    if(!valid()||session||!wrap.isConnected){releaseFaces();return;}
+    const holder=document.createElement('div'),input=document.createElement(mixed?'div':'textarea'),note=document.createElement('div');
     holder.className='origEdit inlineLineEditor';holder.setAttribute('role','group');
-    input.wrap='off';input.spellcheck=false;input.setAttribute('aria-label',api.label(lines.length>1));input.value=original;
+    input.spellcheck=false;input.setAttribute('aria-label',api.label(lines.length>1));
+    if(mixed){
+      input.className='inlineRichText';input.contentEditable='plaintext-only';input.setAttribute('role','textbox');input.setAttribute('aria-multiline','true');
+      lines.forEach((line,row)=>{
+        if(row)input.append('\n');
+        line.parts.forEach((part,j)=>{
+          const span=document.createElement('span');
+          span.style.fontFamily=fonts.get(part.face);span.style.fontWeight=String(part.face.weight);
+          span.style.fontSize=part.size+'px';span.style.fontStyle=part.face.italic?'italic':'normal';
+          span.textContent=line.text.slice(part.start,line.parts[j+1]?.start??line.text.length);
+          input.append(span);
+        });
+      });
+    }else{input.wrap='off';input.value=original;}
+    const valueOf=()=>mixed?input.innerText:input.value;
+    const setReadOnly=on=>{input.readOnly=on;if(mixed)input.contentEditable=on?'false':'plaintext-only';};
     const measure=document.createElement('canvas').getContext('2d');
-    input.style.fontFamily=fontCSS;input.style.fontWeight=first.bold?'700':'400';
+    input.style.fontFamily=fontCSS;input.style.fontWeight=String(first.face.weight);
+    input.style.fontStyle=first.face.italic?'italic':'normal';input.style.fontSynthesis='none';
     input.style.fontSize=first.size+'px';
-    measure.font=input.style.fontWeight+' '+first.size+'px '+fontCSS;
+    measure.font=input.style.fontStyle+' '+input.style.fontWeight+' '+first.size+'px '+fontCSS;
     const tracking=measureTracking(lines[0],first,ch=>measure.measureText(ch).width);
     input.style.letterSpacing=tracking+'px';
     const leading=textLeading(lines),metrics=measure.measureText('Hg한');
@@ -362,7 +447,8 @@ export function createInlineTextEditor(api){
     const widthOf=s=>measure.measureText(s).width+tracking*Array.from(s).length;
     const minWidth=Math.max(...lines.map(l=>(l.parts.at(-1).right-project(l.parts[0].origin,l.axis))/fontScale(first)));
     function size(){
-      const rows=input.value.split('\n');
+      const rows=valueOf().split('\n');
+      if(mixed){input.style.minWidth=minWidth+'px';input.style.width='max-content';return;}
       input.style.width=Math.ceil(Math.max(minWidth,...rows.map(widthOf),first.size*.5)+2)+'px';
       input.style.height=Math.ceil(Math.max(rows.length,lines.length)*leading+1)+'px';
     }
@@ -382,15 +468,15 @@ export function createInlineTextEditor(api){
     const changes=new MutationObserver(()=>{if(!wrap.isConnected || !api.valid(ctx) || !api.editable())close();});
     changes.observe(wrap.parentElement.parentElement,{childList:true,subtree:true});
     function close(){
-      if(closed)return;closed=true;observer.disconnect();changes.disconnect();holder.remove();
+      if(closed)return;closed=true;releaseFaces();observer.disconnect();changes.disconnect();holder.remove();
       if(session?.holder===holder)session=null;
       if(dirty)api.draft(false);
     }
     async function commit(){
       if(closed||!valid()){close();return false;}
-      const value=input.value.normalize('NFC');
+      const value=valueOf().normalize('NFC');
       if(value===original.normalize('NFC')){close();return true;}
-      input.readOnly=true;note.hidden=true;
+      setReadOnly(true);note.hidden=true;
       try{
         const result=await writeInlineLines(lines,value,{...api,bytes:api.source(page).bytes,index:idx,searchOnly,maskFor:p=>scanPatch(page,p)});
         if(!valid()||closed)return false;
@@ -404,7 +490,7 @@ export function createInlineTextEditor(api){
             const button=document.createElement('button');button.type='button';button.textContent='검색 글자만 수정';
             button.onmousedown=e=>e.preventDefault();button.onclick=()=>{searchOnly=true;finish();};note.append(' ',button);
           }
-          input.readOnly=false;input.focus({preventScroll:true});
+          setReadOnly(false);input.focus({preventScroll:true});
         }
         return false;
       }
@@ -416,8 +502,17 @@ export function createInlineTextEditor(api){
     session={holder,finish};
     for(const name of ['mousedown','pointerdown','click','dblclick','contextmenu'])holder.addEventListener(name,e=>e.stopPropagation());
     input.addEventListener('input',()=>{
-      size();note.hidden=true;searchOnly=false;
-      const changed=input.value.normalize('NFC')!==original.normalize('NFC');
+      note.hidden=true;searchOnly=false;
+      const value=valueOf();
+      for(const {original:font,face,chars} of screenFaces){
+        const added=[...new Set(value)].filter(ch=>!chars.has(ch) && ch!=='\n' && api.sourceCovers(face,ch));
+        if(added.length){
+          for(const ch of added)chars.add(ch);
+          font.unicodeRange=Array.from(chars,ch=>'U+'+ch.codePointAt(0).toString(16)).join(',');
+        }
+      }
+      size();
+      const changed=value.normalize('NFC')!==original.normalize('NFC');
       if(changed!==dirty){dirty=changed;api.draft(changed);}
     });
     input.addEventListener('keydown',e=>{
@@ -428,7 +523,9 @@ export function createInlineTextEditor(api){
       else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();finish().then(ok=>{if(ok)api.save();});}
     });
     input.addEventListener('blur',e=>{if(!holder.contains(e.relatedTarget) && !closed && !input.readOnly)finish();});
-    place();size();input.focus({preventScroll:true});input.select();
+    place();size();input.focus({preventScroll:true});
+    if(mixed){const selection=window.getSelection(),range=document.createRange();range.selectNodeContents(input);selection.removeAllRanges();selection.addRange(range);}
+    else input.select();
   }
   return {edit,settle:()=>session?.finish()??true};
 }

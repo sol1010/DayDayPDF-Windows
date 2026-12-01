@@ -1,9 +1,9 @@
-export function readPdfiumFontName(library, module, font) {
-  for (const name of ['FPDFFont_GetFamilyName', 'FPDFFont_GetBaseFontName']) {
+export function readPdfiumFontName(library, module, font, methods = ['FPDFFont_GetFamilyName', 'FPDFFont_GetBaseFontName']) {
+  for (const name of methods) {
     const read = library[name];
     if (typeof read !== 'function') continue;
     const length = read(font, 0, 0);
-    if (!(length > 1)) continue;
+    if (!(length > 1 && length <= 16384)) continue;
     const ptr = module.wasmExports.malloc(length);
     try {
       read(font, ptr, length);

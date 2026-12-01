@@ -504,8 +504,8 @@ body.readerMode #drawingBar { display:none !important; }
   background:var(--panel); color:var(--text); border:1px solid var(--border); font-variant-numeric:tabular-nums; }
 
 .pageWrap .inlineLineEditor{position:absolute;left:0;top:0;transform-origin:0 0;z-index:16;pointer-events:auto}
-body.origTextOnly .inlineLineEditor textarea { background: var(--panel) !important; color: var(--text) !important; }
-.inlineLineEditor textarea{display:block;box-sizing:border-box;appearance:none;resize:none;overflow:hidden;max-width:none;min-width:0;min-height:0;padding:0;border:0;margin:0;outline:1px solid #4086d5;border-radius:0;white-space:pre;tab-size:4}
+body.origTextOnly .inlineLineEditor :is(textarea,.inlineRichText) { background: var(--panel) !important; color: var(--text) !important; }
+.inlineLineEditor :is(textarea,.inlineRichText){display:block;box-sizing:border-box;appearance:none;resize:none;overflow:hidden;max-width:none;min-width:0;min-height:0;padding:0;border:0;margin:0;outline:1px solid #4086d5;border-radius:0;white-space:pre;tab-size:4}
 .inlineLineStatus{background:var(--panel);color:var(--text);font:12px/1.4 sans-serif;white-space:normal;min-width:120px}
 .origBox.lineMember{outline:0!important;background:transparent!important;border-color:transparent!important}
 .lineMember>.olbl{display:none}

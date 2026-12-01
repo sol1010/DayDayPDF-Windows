@@ -94,6 +94,7 @@ import { createSearchViewFeature } from './features/search-view/search-view.js';
 import { createOverlayEditorFeature } from './features/overlay-editor/overlay-editor.js';
 import { createImageHandlingFeature } from './features/image-handling/image-handling.js';
 import { pdfObjectBounds, transformPdfObject } from './features/original-editor/object-bounds.js';
+import { readOriginalTextFace, installedTextFace, sourceCovers } from './features/original-editor/pdf-text-face.js';
 import { indexTextBlocks, textBlock, displayBlocks, hitBlock, expandHits, createInlineTextEditor } from './features/original-editor/inline-text-editor.js';
 import { createOriginalSourceEditor } from './features/original-editor/original-source-editor.js';
 import {
@@ -180,17 +181,18 @@ const fontCatalog = [...FONT_CATALOG, ...pcWritingFonts(installedFaces)];
 function configureFontWorker(source) {
   return pcFontWorkerSource(source, installedFaces, pcFontBase, new URL(WINDOWS_FONT_BASE, document.baseURI).href);
 }
+async function fetchInstalledFace(face) {
+  const response = await fetch(pcFontBase + face.id, { credentials: 'omit', cache: 'no-store' });
+  if (!response.ok) throw new Error('PC 글꼴을 읽을 수 없습니다.');
+  const bytes = sfntFace(new Uint8Array(await response.arrayBuffer()), face.index);
+  const flags = embeddingFlags(bytes);
+  if (flags === null || ![0, 8].includes(flags & 15) || (flags & 512))
+    throw new Error('이 글꼴은 편집 가능한 PDF에 포함할 수 없습니다.');
+  const openTypeCff = new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0) === 0x4f54544f;
+  return { bytes, openTypeCff, embedSubset: !openTypeCff && !(flags & 256), kind: 'full', characters: '' };
+}
 const fontRegistry = createFontRegistry({
-  fetchInstalled: async face => {
-    const response = await fetch(pcFontBase + face.id, { credentials: 'omit', cache: 'no-store' });
-    if (!response.ok) throw new Error('PC 글꼴을 읽을 수 없습니다.');
-    const bytes = sfntFace(new Uint8Array(await response.arrayBuffer()), face.index);
-    const flags = embeddingFlags(bytes);
-    if (flags === null || ![0, 8].includes(flags & 15) || (flags & 512))
-      throw new Error('이 글꼴은 편집 가능한 PDF에 포함할 수 없습니다.');
-    const openTypeCff = new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0) === 0x4f54544f;
-    return { bytes, openTypeCff, embedSubset: !openTypeCff && !(flags & 256), kind: 'full', characters: '' };
-  },
+  fetchInstalled: fetchInstalledFace,
   gfSha: GF_SHA,
   localBase: desktopViewMode ? WINDOWS_FONT_BASE : null,
   fontCatalog,
@@ -11341,8 +11343,8 @@ async function origReadTextStyle(p, i) {
       if (typeof F.FPDFTextObj_GetFont === 'function') {
         try {
           const fh = F.FPDFTextObj_GetFont(o);
-          st.fam = readPdfiumFontName(F, M, fh);
-          if (typeof F.FPDFFont_GetWeight === 'function') st.weight = F.FPDFFont_GetWeight(fh) || 0;
+          const face = originalTextFace(F, M, fh);
+          st.fam = face.family; st.weight = face.weight;
         } catch {}
       }
     } finally { F.FPDF_ClosePage(pg); }
@@ -12479,6 +12481,9 @@ function origRotateStart(ev, box) {
   window.addEventListener('mouseup', up);
 }
 
+function originalTextFace(F,M,font) {
+  return readOriginalTextFace(F,M,font,fontkit,readPdfiumFontName);
+}
 const inlineTextEditor = createInlineTextEditor({
   editable: () => origMode && windowsAccess.current.canEditCurrentDocuments && !activeDocLocked(),
   context: editContext, valid: contextValid, objects: origObjects, source: page => sources.get(page.src),
@@ -12489,7 +12494,11 @@ const inlineTextEditor = createInlineTextEditor({
     inlineDraftDocument = changed ? editorStore.activeDocument : null;
     publishDesktopDocumentState();
   },
-  fontName: readPdfiumFontName, ensureFont: ensureScreenFont, fetchFont: fetchPdfFontRecord,
+  readFace: originalTextFace,
+  installedFace: face => installedTextFace(installedFaces, face), fetchInstalledFace, sourceCovers,
+  retainMetadata: (out,font,record) => retainPcFontMetadata(out,font,record,pdfLib.raw),
+  catalogFace: (family,text) => resolveEditablePdfFont(family,text),
+  ensureFont: ensureScreenFont, fetchFont: fetchPdfFontRecord,
   cssFont: (key,family) => /Helvetica|Arial/i.test(family) ? 'Arial,sans-serif' :
     /Times(?:NewRoman|-Roman|$)/i.test(family) ? 'Times New Roman,serif' :
     /Courier/i.test(family) ? 'Courier New,monospace' : FONTS[key]?.css || 'sans-serif',
@@ -12634,8 +12643,8 @@ async function origInlineEditText(k, hit) {
       if (typeof F.FPDFTextObj_GetFont === 'function') {
         try {
           const fh = F.FPDFTextObj_GetFont(o);
-          famName = readPdfiumFontName(F, M, fh);
-          if (typeof F.FPDFFont_GetWeight === 'function') fweight = F.FPDFFont_GetWeight(fh) || 0;
+          const face = originalTextFace(F, M, fh);
+          famName = face.family; fweight = face.weight;
           if (typeof F.FPDFFont_GetIsEmbedded === 'function') fembedded = !!F.FPDFFont_GetIsEmbedded(fh);
         } catch {}
       }

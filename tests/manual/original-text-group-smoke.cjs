@@ -124,6 +124,40 @@ async function run() {
     assert.ok(!/검사결과|둘째줄|세로글/.test(text),text);
     assert.equal(await content(1),'다른쪽');
     console.log('Passed Korean line and paragraph edits, cell boundary, rotation, cancel, undo/redo, save/reopen, adjacent page');
+    const styles = await PDFDocument.create(), stylePage=styles.addPage([400,320]);
+    styles.registerFontkit(fontkit);
+    const embedded = [];
+    for (const style of ['Regular','Bold']) {
+      const bytes=fs.readFileSync(path.join(root,'assets/windows-vendor/fonts/SpoqaHanSans'+style+'.ttf'));
+      const f=await styles.embedFont(bytes,{subset:false});await f.embed();embedded.push(f);
+      const name=libPDF.PDFName.of, descendant=styles.context.lookup(f.ref).lookup(name('DescendantFonts')).lookup(0);
+      const descriptor=descendant.lookup(name('FontDescriptor'));
+      descriptor.delete(name('FontWeight'));descriptor.set(name('StemV'),libPDF.PDFNumber.of(1000));
+    }
+    const [normal,heavy]=embedded;
+    stylePage.drawText('본문 확인',{x:45,y:240,size:14,font:normal});
+    stylePage.drawText('제목 확인',{x:45,y:200,size:14,font:heavy});
+    stylePage.drawText('보통',{x:45,y:150,size:14,font:normal});
+    stylePage.drawText('굵게',{x:45+normal.widthOfTextAtSize('보통',14),y:150,size:14,font:heavy});
+    await open(Buffer.from(await styles.save()),'font-weight.pdf');
+    await page.keyboard.press('Control+e');
+    await dbl(50,245);await expectValue('본문 확인');
+    assert.equal(await field.evaluate(e=>getComputedStyle(e).fontWeight),'400');
+    await apply('본문 확인ㅇㅇ');
+    await dbl(50,205);await expectValue('제목 확인');assert.equal(await field.evaluate(e=>getComputedStyle(e).fontWeight),'700');
+    await field.press('Escape');
+    await dbl(50,155);
+    const rich=page.locator('.inlineRichText');await rich.waitFor();
+    assert.deepEqual(await rich.locator('span').evaluateAll(nodes=>nodes.map(n=>getComputedStyle(n).fontWeight)),['400','700']);
+    await rich.press('End');await page.keyboard.insertText('ㅇ');await rich.press('Control+Enter');
+    await rich.waitFor({state:'detached'});
+    const styledSave=Buffer.from(await page.evaluate(async()=>Array.from(await groupCheck.save())));
+    await open(styledSave,'font-weight-saved.pdf');
+    assert.ok((await content(0)).includes('본문확인ㅇㅇ'));assert.ok((await content(0)).includes('보통굵게ㅇ'));
+    await dbl(50,155);await rich.waitFor();
+    const last=rich.locator('span').last();assert.equal(await last.evaluate(e=>getComputedStyle(e).fontWeight),'700');
+    await rich.press('Escape');console.log('PASS embedded Korean regular/bold, mixed line and appended Jamo after save/reopen');
+
     const covered = await PDFDocument.create(), under = covered.addPage([400,320]);
     under.drawText('COVERED TEXT', {x:45,y:200,size:16});
     under.drawRectangle({x:34,y:170,width:270,height:60,color:libPDF.rgb(.8,.8,.8)});
