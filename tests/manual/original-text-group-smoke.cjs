@@ -77,6 +77,68 @@ async function run() {
     }
     async function content(k) {return (await page.evaluate(k=>groupCheck.strings(k),k)).replace(/\s/g,'');}
 
+
+    const inkDoc=await PDFDocument.create(), inkPage=inkDoc.addPage([400,320]);
+    inkDoc.registerFontkit(fontkit);
+    const ko=await inkDoc.embedFont(fs.readFileSync(path.join(root,'assets/windows-vendor/fonts/SpoqaHanSansRegular.ttf')),{subset:false});
+    const label='지진분리장치 (5EA)';
+    const black=libPDF.rgb(0,0,0), white=libPDF.rgb(1,1,1);
+    inkPage.drawText(label,{x:70,y:235,size:16,font:ko,color:black});
+    inkPage.drawRectangle({x:50,y:133,width:245,height:40,color:libPDF.rgb(1,1,0)});
+    const abc=await inkDoc.embedFont(libPDF.StandardFonts.Helvetica);
+    inkPage.drawText('ABC',{x:70,y:145,size:20,font:abc,color:libPDF.rgb(0,0,1)});
+    inkPage.drawText('DEF',{x:70+abc.widthOfTextAtSize('ABC',20),y:145,size:20,font:abc,color:libPDF.rgb(1,0,0)});
+    inkPage.drawRectangle({x:50,y:45,width:245,height:40,color:black});
+    inkPage.drawText('WHITE',{x:70,y:55,size:20,font:abc,color:white});
+    await open(Buffer.from(await inkDoc.save()),'edit-colors.pdf');
+    await page.keyboard.press('Control+e');
+    const fieldState=()=>field.evaluate(el=>({
+      ink:getComputedStyle(el).color,paper:getComputedStyle(el).backgroundColor,
+      caret:el.selectionStart,end:el.selectionEnd
+    }));
+    for(const theme of ['dark','light']){
+      await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);
+      await dbl(102,241);await expectValue(label);
+      const state=await fieldState();
+      assert.deepEqual([state.ink,state.paper],['rgb(0, 0, 0)','rgb(255, 255, 255)'],theme+' '+JSON.stringify(state));
+      assert.ok(state.caret>0 && state.caret<label.length && state.end===state.caret,JSON.stringify(state));
+      await page.keyboard.insertText('X');
+      assert.equal(await field.inputValue(),label.slice(0,state.caret)+'X'+label.slice(state.caret));
+      await field.press('Control+a');assert.equal(await field.evaluate(el=>el.selectionEnd-el.selectionStart),label.length+1);
+      await field.press('Escape');
+    }
+    await dbl(87,61);await expectValue('WHITE');
+    const whiteState=await fieldState();
+    assert.deepEqual([whiteState.ink,whiteState.paper],['rgb(255, 255, 255)','rgb(0, 0, 0)']);
+    await apply('WHITE TEXT');
+    await dbl(83,151);
+    const coloredLine=page.locator('.inlineRichText');await coloredLine.waitFor();
+    assert.deepEqual(await coloredLine.locator('span').evaluateAll(ns=>ns.map(n=>getComputedStyle(n).color)),['rgb(0, 0, 255)','rgb(255, 0, 0)']);
+    assert.equal(await coloredLine.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(255, 255, 0)');
+    assert.equal(await coloredLine.evaluate(el=>getSelection().isCollapsed && el.contains(getSelection().anchorNode)),true);
+    await coloredLine.press('End');await page.keyboard.insertText('G');await coloredLine.press('Control+Enter');
+    await coloredLine.waitFor({state:'detached'});
+    const inkBytes=Buffer.from(await page.evaluate(async()=>Array.from(await groupCheck.save())));
+    await open(inkBytes,'edit-colors-reopened.pdf');
+    assert.ok((await content(0)).includes('WHITETEXT'));
+    const inks=await page.evaluate(async bytes=>{
+      const lib=await import('/assets/pdfjs/6.2.108/legacy/build/pdf.min.mjs');
+      const doc=await lib.getDocument({data:new Uint8Array(bytes)}).promise;
+      try{
+        const sheet=await doc.getPage(1),viewport=sheet.getViewport({scale:2});
+        const cv=document.createElement('canvas');cv.width=viewport.width;cv.height=viewport.height;
+        const ctx=cv.getContext('2d');await sheet.render({canvasContext:ctx,viewport}).promise;
+        function contains(x,y,w,h,r,g,b){
+          const {data}=ctx.getImageData(2*x,2*(320-y-h),2*w,2*h);
+          for(let i=0;i<data.length;i+=4)if(data[i]===r && data[i+1]===g && data[i+2]===b)return true;
+          return false;
+        }
+        return [contains(71,145,35,18,0,0,255),contains(150,145,26,19,255,0,0),
+          contains(138,55,65,18,255,255,255),contains(53,46,12,12,0,0,0)];
+      }finally{await doc.loadingTask.destroy();}
+    },Array.from(inkBytes));
+    assert.deepEqual(inks,[true,true,true,true]);
+    console.log('PASS dark/light inline PDF colors, clicked caret, mixed ink, white-on-black and saved ink pixels');
     const layers = await PDFDocument.create(), firstLayer = layers.addPage([400,320]);
     const red = libPDF.rgb(1,0,0), blue = libPDF.rgb(0,0,1), green = libPDF.rgb(0,1,0);
     firstLayer.drawRectangle({x:50,y:60,width:150,height:130,color:red});

@@ -12873,7 +12873,7 @@ viewer.addEventListener('dblclick', async e => {
     if (hit.type !== 1) { toast('텍스트 오브젝트만 내용을 수정할 수 있습니다'); return; }
     const selected = selectedOriginalTexts();
     const paragraph = selected.length > 1 && selected.some(s => s.k === k && s.i === hit.i);
-    await inlineTextEditor.edit(k, hit, paragraph ? selected : null);
+    await inlineTextEditor.edit(k, hit, paragraph ? selected : null, {x:e.clientX,y:e.clientY});
   } catch (err) {
     console.error(err);
     toast('텍스트 수정 실패: ' + (err.message || err).toString().slice(0, 60), 3000);
