@@ -459,11 +459,17 @@ public partial class MainWindow : Window
             string type = GetString(root, "type") ?? string.Empty;
             string cmd = GetString(root, "cmd") ?? string.Empty;
 
-            if (type is "update-state" or "update-toggle" or "update-check")
+            if (type is "update-state" or "update-toggle" or "update-check" or "update-download" or "update-install")
             {
                 if (GetInt32(root, "apiVersion") != HostApiVersion || ((App)Application.Current).Updates is not { } updates) return;
                 if (session.IsActive && type == "update-toggle") updates.SetEnabled(GetBoolean(root, "enabled"));
-                if (session.IsActive && type == "update-check") updates.Check();
+                if (session.IsActive && type == "update-check") _ = updates.Check();
+                if (session.IsActive && type == "update-download") _ = updates.Check(download: true);
+                if (session.IsActive && type == "update-install" && updates.CanInstall)
+                {
+                    await CloseWindowsAsync(OpenWindows.Values.ToArray(), updates);
+                    if (session.Owner is null) return;
+                }
                 SendHostCommand(session, updates.Snapshot);
                 return;
             }
@@ -1503,37 +1509,50 @@ public partial class MainWindow : Window
         finally { _pendingCloseSaves.Remove(requestId); }
     }
 
-    private async Task ConfirmWindowCloseAsync()
+    private static async Task CloseWindowsAsync(MainWindow[] windows, DesktopUpdates? update = null)
     {
-        _windowCloseConfirmationPending = true;
+        if (windows.Length == 0 || windows.Any(w => w._closing || w._windowCloseConfirmationPending || w._closingTabs.Count != 0)) return;
+        var tabs = windows.ToDictionary(w => w, w => w.NativeTabs.ToArray());
+        var discarded = new Dictionary<Guid, long>();
+        bool CanCloseAll() => (update is null || OpenWindows.Values.All(tabs.ContainsKey)) &&
+            windows.All(w => w.IsLoaded && w.NativeTabs.All(t => tabs[w].Contains(t) &&
+                (!t.IsDirty || (discarded.TryGetValue(t.Id, out var stamp) && t.LastUsedTimestamp == stamp))));
+
+        foreach (var window in windows) window._windowCloseConfirmationPending = true;
         try
         {
-            TabSession[] candidates = NativeTabs.ToArray();
-            var discarded = new Dictionary<Guid, long>();
-            foreach (TabSession session in candidates)
+            foreach (var window in windows)
             {
-                if (!session.IsDirty || !NativeTabs.Contains(session)) continue;
-                if (!await ConfirmUnsavedChangesAsync(session)) return;
-                if (session.IsDirty) discarded[session.Id] = session.LastUsedTimestamp;
+                foreach (var tab in tabs[window])
+                {
+                    if (!tab.IsDirty || !window.NativeTabs.Contains(tab)) continue;
+                    if (update is not null) ShellWindowActivation.BringToFront(window);
+                    if (!await window.ConfirmUnsavedChangesAsync(tab)) return;
+                    if (tab.IsDirty) discarded[tab.Id] = tab.LastUsedTimestamp;
+                }
             }
+            if (!CanCloseAll()) return;
+            await Task.WhenAll(windows.Select(w => w.FlushTabsForRecoveryAsync()));
+            if (!CanCloseAll()) return;
 
-            bool HasUnconfirmedTab() => NativeTabs.Any(tab => !candidates.Contains(tab) ||
-                (tab.IsDirty && (!discarded.TryGetValue(tab.Id, out long stamp) || stamp != tab.LastUsedTimestamp)));
-            if (IsLoaded && !HasUnconfirmedTab())
+            foreach (var window in windows)
+                window._discardedCloseTabs.UnionWith(tabs[window].Where(t => discarded.ContainsKey(t.Id)).Select(t => t.Id));
+            SaveDesktopRecoveryManifest();
+            if (update is not null && !update.StartManualInstaller()) return;
+            foreach (var window in windows)
             {
-                await FlushTabsForRecoveryAsync();
-                if (HasUnconfirmedTab()) return;
-                _discardedCloseTabs.UnionWith(discarded.Keys);
-                SaveDesktopRecoveryManifest();
-                _windowCloseAuthorized = true;
-                Close();
+                window._windowCloseAuthorized = true;
+                window.Close();
             }
         }
         finally
         {
-            _discardedCloseTabs.Clear();
-            _windowCloseConfirmationPending = false;
-            if (!_closing) SaveDesktopRecoveryManifest();
+            foreach (var window in windows)
+            {
+                window._discardedCloseTabs.Clear();
+                window._windowCloseConfirmationPending = false;
+            }
+            if (windows.Any(w => !w._closing)) SaveDesktopRecoveryManifest();
         }
     }
 
@@ -2656,7 +2675,7 @@ public partial class MainWindow : Window
         {
             e.Cancel = true;
             if (!_windowCloseConfirmationPending && _closingTabs.Count == 0)
-                _ = ConfirmWindowCloseAsync();
+                _ = CloseWindowsAsync([this]);
             return;
         }
         _closing = true;

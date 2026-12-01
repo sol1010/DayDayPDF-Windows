@@ -61,12 +61,15 @@
             <button class="btn" id="setTutorialStart" type="button">시작하기</button>
           </div>
           <div id="setUpdateGroup" hidden>
-            <label class="glassEffectChoice" for="setAutoUpdate">
-              <span class="glassEffectText"><strong>자동 업데이트</strong><small id="setUpdateHint">새 정식 버전을 받아 마지막 창을 닫을 때 설치합니다.</small></span>
-              <input id="setAutoUpdate" type="checkbox" role="switch" aria-describedby="setUpdateHint" disabled>
-              <span class="glassEffectTrack" aria-hidden="true"></span>
-            </label>
-            <div class="setUpdateInfo"><small id="setUpdateStatus" role="status"></small><button id="setUpdateCheck" type="button" class="btn" hidden>지금 확인</button></div>
+            <div class="setUpdateRow">
+              <label class="glassEffectChoice" for="setAutoUpdate">
+                <span class="glassEffectText"><strong>자동 업데이트</strong><small id="setUpdateHint">새 정식 버전을 받아 마지막 창을 닫을 때 설치합니다.</small></span>
+                <input id="setAutoUpdate" type="checkbox" role="switch" aria-describedby="setUpdateHint" disabled>
+                <span class="glassEffectTrack" aria-hidden="true"></span>
+              </label>
+              <button id="setUpdateCheck" type="button" class="btn" disabled>업데이트 확인</button>
+            </div>
+            <small id="setUpdateStatus" role="status"></small>
           </div>
           <div class="row themeOptions"><label style="width:60px">테마</label>
             <button type="button" class="themeOpt" data-theme="dark" aria-pressed="false"><span class="tPrev tDark"><span class="bar"></span><span class="pg"></span></span>다크</button>

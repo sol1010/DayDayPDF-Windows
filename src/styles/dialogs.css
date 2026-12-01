@@ -41,8 +41,11 @@
     padding: 9px 11px; text-align: left; cursor: pointer; font: inherit;
   }
   .setGitHubLink { text-decoration: none; }
-  .setUpdateInfo { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin: 4px 0 12px; color: var(--dim); }
-  .setUpdateInfo [hidden], #setUpdateGroup[hidden] { display: none; }
+  .setUpdateRow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0; }
+  .setUpdateRow .glassEffectChoice { flex: 1 1 160px; margin: 0; }
+  .setUpdateRow .btn { white-space: nowrap; }
+  #setUpdateStatus { display: block; margin-bottom: 12px; color: var(--dim); }
+  #setUpdateGroup[hidden] { display: none; }
   .setNavBtn:hover { background: var(--panel2); color: var(--text); }
   .setNavBtn.active { background: var(--accent2); color: #fff; font-weight: 600; }
   .setMain { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--panel); }

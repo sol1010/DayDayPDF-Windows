@@ -9369,16 +9369,26 @@ $('setAutoUpdate').onchange = () => {
   $('setAutoUpdate').disabled = true;
   desktopHost.send({ type: 'update-toggle', apiVersion: 4, enabled: $('setAutoUpdate').checked });
 };
-$('setUpdateCheck').onclick = () => desktopHost.send({ type: 'update-check', apiVersion: 4 });
+$('setUpdateCheck').onclick = () => {
+  const button = $('setUpdateCheck');
+  button.disabled = true;
+  desktopHost.send({ type: button.dataset.command, apiVersion: 4 });
+};
 function showUpdateState(state) {
-  const messages = { off: '꺼짐', checking: '새 버전 확인 중…', downloading: '설치 파일 다운로드 중…',
-    current: '사용 가능한 새 버전이 없습니다.', ready: '다운로드 완료 · 앱을 닫으면 설치합니다.',
-    failed: '업데이트를 확인하지 못했습니다. 다시 시도하세요.' };
-  $('setAutoUpdate').disabled = !state.available;
+  const messages = { off: '', checking: '새 버전 확인 중…', downloading: '설치 파일 다운로드 중…',
+    current: '사용 가능한 새 버전이 없습니다.', available: '새 버전이 있습니다.',
+    ready: state.enabled ? '다운로드 완료 · 앱을 닫으면 설치합니다.' : '설치할 준비가 되었습니다.',
+    installing: '설치 중…', failed: '업데이트를 확인하지 못했습니다. 다시 시도하세요.',
+    'install-failed': '설치를 시작하지 못했습니다. 업데이트를 다시 확인하세요.' };
+  const button = $('setUpdateCheck');
+  const available = state.status === 'available', ready = state.status === 'ready';
+  button.dataset.command = ready ? 'update-install' : available ? 'update-download' : 'update-check';
+  setUiText(button, ready ? '설치 후 다시 열기' : available ? '업데이트 받기' : '업데이트 확인');
+  button.disabled = !state.available || ['checking', 'downloading', 'installing'].includes(state.status);
+  $('setAutoUpdate').disabled = !state.available || state.status === 'installing';
   $('setAutoUpdate').checked = state.enabled === true;
-  $('setUpdateCheck').hidden = !state.enabled;
-  $('setUpdateCheck').disabled = ['checking', 'downloading'].includes(state.status);
-  $('setUpdateStatus').textContent = (state.status === 'ready' ? state.version + ' · ' : '') + uiText(
+  const version = state.version && (available || ready) ? state.version + ' · ' : '';
+  $('setUpdateStatus').textContent = version + uiText(
     state.available ? messages[state.status] || '' : '설치본에서 사용할 수 있습니다.');
 }
 function openSettingsDialog() {

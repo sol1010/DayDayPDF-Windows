@@ -55,8 +55,9 @@ internal static class Program
                 return error is System.ComponentModel.Win32Exception w && w.NativeErrorCode != 0 ? w.NativeErrorCode : 1;
             }
         }
-        if (args is ["--apply-after-exit", var pid] && int.TryParse(pid, out var parent) && parent > 0)
+        if (args is ["--apply-after-exit" or "--manual-after-exit", var pid] && int.TryParse(pid, out var parent) && parent > 0)
         {
+            bool manual = args[0] == "--manual-after-exit";
             try
             {
                 Process? editor;
@@ -71,13 +72,19 @@ internal static class Program
                     catch (InvalidOperationException) when (editor?.HasExited == true) { }
                     catch (System.ComponentModel.Win32Exception) when (editor?.HasExited == true) { }
                 }
-                if (!Equals(Registry.GetValue(@"HKEY_CURRENT_USER\Software\DaydayPDF\Updates", "Automatic", 0), 1)) return 0;
+                if (!manual && !Equals(Registry.GetValue(@"HKEY_CURRENT_USER\Software\DaydayPDF\Updates", "Automatic", 0), 1)) return 0;
                 if (!File.Exists(Marker) || !File.Exists(Executable)) return 0;
                 if (new System.Version(FileVersionInfo.GetVersionInfo(Executable).FileVersion!) >= typeof(Program).Assembly.GetName().Version!) return 0;
                 Install();
+                if (manual) Process.Start(new ProcessStartInfo(Executable) { UseShellExecute = false })?.Dispose();
                 return 0;
             }
-            catch (Exception error) { File.WriteAllText(Path.Combine(Path.GetTempPath(), "DaydayPDF-setup-error.txt"), error.Message); return 1; }
+            catch (Exception error)
+            {
+                File.WriteAllText(Path.Combine(Path.GetTempPath(), "DaydayPDF-setup-error.txt"), error.Message);
+                if (manual) MessageBox.Show("업데이트를 완료하지 못했습니다.\n" + error.Message, Product, MessageBoxButton.OK, MessageBoxImage.Warning);
+                return 1;
+            }
         }
         bool uninstall = args.Contains("--uninstall");
         if (args.Contains("--silent"))

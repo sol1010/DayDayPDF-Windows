@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
@@ -55,7 +56,79 @@ internal static class UpdateFeedChecks
         canceled.Cancel();
         try { await feed.DownloadAsync(release, Stream.Null, canceled.Token); throw new Exception("Cancellation ignored"); }
         catch (OperationCanceledException) { }
+        await CheckManualUpdates();
         Console.WriteLine("PASS stable feed, version, redirect, digest, length and cancellation");
+    }
+
+    private static async Task CheckManualUpdates()
+    {
+        string source = typeof(UpdateFeedChecks).Assembly.Location;
+        byte[] bytes = await File.ReadAllBytesAsync(source);
+        var version = Version.Parse(FileVersionInfo.GetVersionInfo(source).FileVersion!);
+        string tag = "v" + version;
+        string url = $"{GitHubReleaseFeed.Repository}/releases/download/{tag}/DayDayPDF.Setup.exe";
+        var digest = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        var cache = Directory.CreateTempSubdirectory("DaydayPDF-update-test-");
+        int downloads = 0, launches = 0;
+        bool offline = false;
+        using var http = new HttpClient(new Replies(request =>
+        {
+            if (offline) throw new HttpRequestException("offline");
+            if (request.RequestUri!.AbsoluteUri == url)
+            {
+                downloads++;
+                return new(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
+            }
+            return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new
+            {
+                tag_name = tag, draft = false, prerelease = false,
+                assets = new[] { new { name = "DayDayPDF.Setup.exe", state = "uploaded", size = bytes.Length,
+                    browser_download_url = url, digest = "sha256:" + digest } }
+            })) };
+        }));
+        bool Launch(ProcessStartInfo start)
+        {
+            if (start.FileName != Path.Combine(cache.FullName, "DayDayPDF.Setup.exe") ||
+                !start.ArgumentList.SequenceEqual(new[] { "--manual-after-exit", Environment.ProcessId.ToString() }))
+                throw new Exception("Wrong manual installer command");
+            launches++;
+            return true;
+        }
+        var updates = new DesktopUpdates(http, cache.FullName, new Version(0, 0, 0, 0), true, Launch);
+        void Expect(string status)
+        {
+            if (updates.Enabled || JsonSerializer.SerializeToElement(updates.Snapshot).GetProperty("status").GetString() != status)
+                throw new Exception("Unexpected manual update state, expected " + status);
+        }
+        try
+        {
+            offline = true;
+            await updates.Check();
+            Expect("failed");
+            offline = false;
+            await updates.Check();
+            Expect("available");
+            if (downloads != 0 || updates.StartManualInstaller()) throw new Exception("Check applied an update");
+            await updates.Check(download: true);
+            Expect("ready");
+            updates.Exit(normal: true);
+            if (downloads != 1 || launches != 0) throw new Exception("Manual download installed on exit");
+            File.WriteAllBytes(Path.Combine(cache.FullName, "DayDayPDF.Setup.exe"), [0]);
+            if (updates.StartManualInstaller() || launches != 0) throw new Exception("Tampered installer launched");
+            Expect("install-failed");
+            await updates.Check(download: true);
+            if (!updates.StartManualInstaller()) throw new Exception("Manual install refused");
+            Expect("installing");
+            await updates.Check(download: true);
+            updates.Exit(normal: true);
+            if (updates.StartManualInstaller() || launches != 1 || downloads != 2) throw new Exception("Duplicate installation");
+            var current = new DesktopUpdates(http, cache.FullName, version, true, Launch);
+            await current.Check();
+            if (JsonSerializer.SerializeToElement(current.Snapshot).GetProperty("status").GetString() != "current")
+                throw new Exception("Latest version not reported");
+            Console.WriteLine("PASS manual check with auto off, download, retry, integrity, explicit install and restart command");
+        }
+        finally { cache.Delete(recursive: true); }
     }
 
     internal static async Task VerifyPublic(Version expected)
