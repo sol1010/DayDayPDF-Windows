@@ -13,7 +13,7 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: windows/global.json
-      - run: python -m pip install --only-binary=:all: --no-deps ziglang==0.14.1
+      - run: 'python -m pip install --only-binary=:all: --no-deps ziglang==0.14.1'
       - run: ./windows/build-release.ps1
       - run: python tests/manual/port-monitor-smoke.py windows/artifacts/port-monitor/DaydayPDF.PortMonitor.dll
       - run: dotnet run --project windows/DaydayPDF.PrintReceiver.Tests -c Release
