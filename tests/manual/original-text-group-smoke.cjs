@@ -78,6 +78,59 @@ async function run() {
     async function content(k) {return (await page.evaluate(k=>groupCheck.strings(k),k)).replace(/\s/g,'');}
 
 
+    const numeric=await PDFDocument.create(), numberPage=numeric.addPage([400,320]), ctx=numeric.context;
+    const alphabet='0123456789, ()/', widths=Array.from(alphabet,ch=>ch===' '?300:600), procs={}, mapping=[];
+    for(const [i,ch] of Array.from(alphabet).entries()){
+      const name='number'+i, width=widths[i];
+      const path=ch===' '?'':(70+i*12)+' 0 85 700 re f';
+      procs[name]=ctx.register(ctx.flateStream(width+' 0 0 0 600 700 d1 '+path));
+      mapping.push('<'+(65+i).toString(16)+'> <'+ch.codePointAt(0).toString(16).padStart(4,'0')+'>');
+    }
+    const cmap='begincmap 1 begincodespacerange <00> <ff> endcodespacerange '+mapping.length+' beginbfchar '+mapping.join(' ')+' endbfchar endcmap';
+    const type3=ctx.register(ctx.obj({Type:'Font',Subtype:'Type3',FontBBox:[0,0,600,700],FontMatrix:[.001,0,0,.001,0,0],CharProcs:procs,
+      Encoding:{Type:'Encoding',Differences:[65,...Object.keys(procs)]},FirstChar:65,LastChar:64+alphabet.length,Widths:widths,Resources:{},ToUnicode:ctx.register(ctx.flateStream(cmap))}));
+    const resource=numberPage.node.newFontDictionary('Digits',type3);
+    const nums='(25, 32, 40, 50, 65, 80, 100, 125, 150, 200, 250)';
+    const hex=str=>libPDF.PDFHexString.of(Array.from(str,ch=>(65+alphabet.indexOf(ch)).toString(16)).join(''));
+    for(const y of [220,140])numberPage.pushOperators(libPDF.beginText(),libPDF.setFontAndSize(resource,10),libPDF.setTextMatrix(1,0,0,1,18,y),libPDF.showText(hex(nums)),libPDF.endText());
+    for(const [i,ch] of Array.from('175').entries())numberPage.pushOperators(libPDF.beginText(),libPDF.setFontAndSize(resource,10),libPDF.setTextMatrix(1,0,0,1,18+6*i,80),libPDF.showText(hex(ch)),libPDF.endText());
+    const originalNumbers=Buffer.from(await numeric.save());
+    await open(originalNumbers,'numeric-font.pdf');await page.keyboard.press('Control+e');
+    await dbl(19,84);await expectValue('175');await field.press('Escape');
+    await dbl(19,224);await expectValue(nums);
+    const revised=nums.replace('100, 125','190, 125');
+    await field.fill(revised);await page.locator('.inlinePdfPreview canvas').waitFor();
+    assert.equal(await field.evaluate(e=>getComputedStyle(e).webkitTextFillColor),'rgba(0, 0, 0, 0)');
+    await apply(revised);
+    const editedNumbers=Buffer.from(await page.evaluate(async()=>Array.from(await groupCheck.save())));
+    const difference=await page.evaluate(async([initial,edited])=>{
+      const lib=await import('/assets/pdfjs/6.2.108/legacy/build/pdf.min.mjs');
+      async function pixels(bytes){
+        const load=lib.getDocument({data:new Uint8Array(bytes)});
+        try{
+          const pg=await (await load.promise).getPage(1),vp=pg.getViewport({scale:3}),cv=document.createElement('canvas');
+          cv.width=vp.width;cv.height=vp.height;const ctx=cv.getContext('2d');
+          await pg.render({canvasContext:ctx,viewport:vp}).promise;
+          return ctx.getImageData(0,0,cv.width,cv.height).data;
+        }finally{await load.destroy();}
+      }
+      const a=await pixels(initial),b=await pixels(edited);let left=1200,right=0,top=960,bottom=0;
+      for(let i=0;i<a.length;i+=4)if(a[i]!==b[i]){
+        const x=i/4%1200,y=Math.floor(i/4/1200);left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y);
+      }
+      return [left,right,top,bottom];
+    },[Array.from(originalNumbers),Array.from(editedNumbers)]);
+    assert.ok(difference[1]>=difference[0] && difference[1]-difference[0]<18 && difference[2]>=278 && difference[3]<301,JSON.stringify(difference));
+    await open(editedNumbers,'numeric-reopened.pdf');
+    await dbl(19,224);await expectValue(revised);await field.press('Escape');
+    await dbl(19,144);await expectValue(nums);await field.press('Escape');
+    await dbl(19,224);await field.fill(revised+'한');await field.press('Control+Enter');
+    const warning=page.locator('.inlineLineStatus:not([hidden])');await warning.waitFor();
+    assert.equal(await warning.evaluate(e=>e.parentElement===document.body && getComputedStyle(e).position==='fixed'),true);
+    assert.equal(await field.inputValue(),revised+'한');await field.press('Escape');
+    assert.equal(await page.locator('.inlineLineStatus').count(),0);
+    console.log('PASS unnamed Type3 font with custom numeric codes, independent row, save/reopen, unsupported input retained');
+
     const table=await PDFDocument.create(), grid=table.addPage([400,320]);
     table.registerFontkit(fontkit);
     const cellFont=await table.embedFont(fs.readFileSync(path.join(root,'assets/windows-vendor/fonts/SpoqaHanSansRegular.ttf')),{subset:false});

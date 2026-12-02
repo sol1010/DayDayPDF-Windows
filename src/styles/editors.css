@@ -511,7 +511,7 @@ body.readerMode #drawingBar { display:none !important; }
 .pageWrap:has(> .inlineLineEditor) > .origGhost{visibility:hidden}
 .inlineTextBackdrop{position:absolute;pointer-events:none}
 .pageWrap .inlineTextBackdrop canvas{width:100%;height:100%;border-radius:0}
-.inlineLineStatus{background:var(--panel);color:var(--text);font:12px/1.4 sans-serif;white-space:normal;min-width:120px}
+.inlineLineStatus{position:fixed;z-index:80;bottom:16px;left:50%;transform:translateX(-50%);max-width:calc(100vw - 32px);padding:5px 12px;border:1px solid var(--border);border-radius:6px;background:var(--panel);color:var(--text);font:12px/1.4 sans-serif;white-space:normal}
 .origBox.lineMember{outline:0!important;background:transparent!important;border-color:transparent!important}
 .lineMember>.olbl{display:none}
 .lineSelection{position:absolute;box-sizing:border-box;outline:1px solid var(--accent,#437de2);pointer-events:auto;cursor:move}

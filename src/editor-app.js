@@ -95,6 +95,7 @@ import { createOverlayEditorFeature } from './features/overlay-editor/overlay-ed
 import { createImageHandlingFeature } from './features/image-handling/image-handling.js';
 import { pdfObjectBounds, transformPdfObject } from './features/original-editor/object-bounds.js';
 import { readOriginalTextFace, installedTextFace, sourceCovers } from './features/original-editor/pdf-text-face.js';
+import { readPageGlyphFonts } from './features/original-editor/page-glyph-fonts.js';
 import { splitPageTextColumns } from './features/original-editor/text-columns.js';
 import { indexTextBlocks, textBlock, displayBlocks, hitBlock, expandHits, createInlineTextEditor } from './features/original-editor/inline-text-editor.js';
 import { createOriginalSourceEditor } from './features/original-editor/original-source-editor.js';
@@ -12550,7 +12551,7 @@ const inlineTextEditor = createInlineTextEditor({
       Math.sqrt(6000000/(size.width*box.w*size.height*box.h)));
     return renderPageRegion(model,box.l,box.t,box.w,box.h,scale);
   }),
-  readFace: originalTextFace,
+  readFace: originalTextFace, readPageGlyphFonts, openPdf: openPdfDocument, ops: pdfjsLib.OPS,
   installedFace: face => installedTextFace(installedFaces, face), fetchInstalledFace, sourceCovers,
   retainMetadata: (out,font,record) => retainPcFontMetadata(out,font,record,pdfLib.raw),
   catalogFace: (family,text) => resolveEditablePdfFont(family,text),

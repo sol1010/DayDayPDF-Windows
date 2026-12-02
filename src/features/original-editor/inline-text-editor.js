@@ -152,7 +152,6 @@ export function readBlockContent(F,M,pg,lines,readFace) {
   try{
     const lookup=new Map(), faces=new Map();
     const result=lines.map(line=>{
-      let text='',prev;
       const parts=line.parts.map(p=>{
         const obj=F.FPDFPage_GetObject(pg,p.i),len=F.FPDFTextObj_GetText(obj,tp,0,0);
         let str='';
@@ -161,18 +160,29 @@ export function readBlockContent(F,M,pg,lines,readFace) {
         if (!faces.has(font)) faces.set(font, readFace(F,M,font));
         const face=faces.get(font), family=face.family, bold=face.weight>=600;
         const color=F.FPDFPageObj_GetFillColor(obj,ptr,ptr+4,ptr+8,ptr+12)?Array.from(new Uint32Array(M.HEAPU8.buffer,ptr,4),v=>v/255):[0,0,0,1];
-        if(prev && p.left-prev.right>.21*Math.min(prev.size,p.size) && !/\s$/.test(text) && !/^\s/.test(str))text+=' ';
-        const start=text.length;text+=str;prev=p;
-        const part={...p,text:str,start,end:text.length,face,family,bold,color,chars:[]};lookup.set(obj,part);return part;
+        const part={...p,text:str,face,family,bold,color,chars:[]};lookup.set(obj,part);return part;
       });
-      return {...line,text,parts};
+      return {...line,parts};
     });
     for(let i=0,count=F.FPDFText_CountChars(tp);i<count;i++){
       const p=lookup.get(F.FPDFText_GetTextObject(tp,i));
       if(!p || !F.FPDFText_GetCharOrigin(tp,i,ptr,ptr+8))continue;
       const unicode=F.FPDFText_GetUnicode(tp,i);if(!unicode || unicode>0x10ffff || unicode<32)continue;
       const [x,y]=new Float64Array(M.HEAPU8.buffer,ptr,2);
-      p.chars.push({ch:String.fromCodePoint(unicode),x,y});
+      let right;
+      if(F.FPDFText_GetLooseCharBox(tp,i,ptr))right=new Float32Array(M.HEAPU8.buffer,ptr,4)[2];
+      p.chars.push({ch:String.fromCodePoint(unicode),x,y,right});
+    }
+    for(const line of result){
+      let text='',prev;
+      for(const p of line.parts){
+        const last=prev?.chars.at(-1),first=p.chars[0],horizontal=line.axis[0]>.9999;
+        const gap=horizontal && Number.isFinite(last?.right) && first
+          ? first.x-last.right : prev ? p.left-prev.right : 0;
+        if(prev && gap>.21*Math.min(prev.size,p.size) && !/\s$/.test(text) && !/^\s/.test(p.text))text+=' ';
+        p.start=text.length;text+=p.text;p.end=text.length;prev=p;
+      }
+      line.text=text;
     }
     return result;
   }finally{F.FPDFText_ClosePage(tp);M.wasmExports.free(ptr);}
@@ -222,6 +232,13 @@ export async function writeInlineLines(lines,value,options){
     const family=face.family.replace(/^[A-Z]{6}\+/,'');
     const matched=[face.base,family].map(name=>options.catalogFace(name,text)).find(f=>f.match==='exact');
     const key=matched?.key || resolveFont(family,text);
+    if(!embedded && !local && !standard && !part.entry.invisible){
+      const original=(await options.pageGlyphs(out,page)).get(part.i);
+      if(original?.covers(text)){
+        const entry=page.node.Resources().lookup(pdf.PDFName.of('Font'),pdf.PDFDict).get(original.key);
+        return {...original,ref:entry instanceof pdf.PDFRef?entry:out.context.register(entry)};
+      }
+    }
     const kind=embedded?'embedded':local?'local':standard?'standard':'catalog';
     let variants=fonts.get(face);
     if(!variants){variants=new Map();fonts.set(face,variants);}
@@ -241,7 +258,7 @@ export async function writeInlineLines(lines,value,options){
         rec={bytes:face.bytes,openTypeCff,embedSubset:!openTypeCff && !(face.rights & 256)};
       }else if(local)rec=await options.fetchInstalledFace(local);
       else{
-        if(!matched && !part.entry.invisible)throw Error('새 글자를 표시할 원본 글꼴이 필요합니다: '+family);
+        if(!matched && !part.entry.invisible)throw Error(family?'입력한 문자에 '+family+' 글꼴이 필요합니다.':'문서 글꼴로 입력한 문자를 표시할 수 없습니다.');
         rec=await fetchFont(key,part.bold,text);
       }
       if(!rec?.bytes)throw Error('편집용 글꼴을 불러오지 못했습니다.');
@@ -501,13 +518,17 @@ export function createInlineTextEditor(api){
     }
     input.style.color=firstInk;
     note.hidden=true;note.className='inlineLineStatus';note.setAttribute('role','alert');
-    holder.append(input,note);api.clear();wrap.append(holder);
+    holder.append(input);api.clear();wrap.append(holder);document.body.append(note);
     let task=null,closed=false,searchOnly=false,dirty=false;
     const masks=new Map(), box=api.rect(page,view,rT,lines.map(line=>line.b).reduce(unionBox));
-    let sourceDocument, cleanPage, backdrop, backdropTask, backdropWidth=0;
+    let sourceDocument, cleanPage, backdrop, backdropTask, backdropWidth=0, glyphs;
+    const pdfPreview=parts.some(p=>!p.entry.invisible && !api.sourceCovers(p.face,p.text) &&
+      !api.installedFace(p.face) && ![p.face.base,p.family].some(n=>Object.values(api.pdf.StandardFonts).includes(n) || api.catalogFace(n,p.text).match==='exact'));
+    let draftLayer, draftTimer, painting=false, revision=0;
     function build(value,onlySearch=false){
       sourceDocument??=api.readSource(src);
       return sourceDocument.then(source=>writeInlineLines(lines,value,{...api,source,index:idx,searchOnly:onlySearch,
+        pageGlyphs:(out,sheet)=>glyphs??=api.readPageGlyphFonts(out,sheet,parts,api).catch(error=>{console.warn(error);return new Map();}),
         maskFor:part=>{
           if(!masks.has(part))masks.set(part,scanPatch(page,part));
           return masks.get(part);
@@ -516,7 +537,36 @@ export function createInlineTextEditor(api){
     }
     function showTyping(){
       if(backdrop)backdrop.hidden=!dirty;
-      holder.classList.toggle('inlineTyping',!!backdrop && dirty);
+      holder.classList.toggle('inlineTyping',!!backdrop && dirty && !draftLayer);
+    }
+    function queuePdfPreview(){
+      if(!pdfPreview)return;
+      revision++;clearTimeout(draftTimer);draftLayer?.remove();draftLayer=null;showTyping();
+      if(dirty && !closed && !painting)draftTimer=setTimeout(paintPdfPreview,100);
+    }
+    async function paintPdfPreview(){
+      const ticket=revision;
+      if(!dirty || closed || !valid())return;
+      painting=true;
+      try{
+        const bytes=await build(valueOf().normalize('NFC'));
+        if(closed || !valid() || ticket!==revision)return;
+        const rect=wrap.getBoundingClientRect(),field=input.getBoundingClientRect();
+        const l=Math.max(0,Math.min(box.l,(field.left-rect.left)/rect.width)-2/rect.width);
+        const t=Math.max(0,Math.min(box.t,(field.top-rect.top)/rect.height)-2/rect.height);
+        const w=Math.min(1,Math.max(box.l+box.w,(field.right-rect.left)/rect.width)+2/rect.width)-l;
+        const h=Math.min(1,Math.max(box.t+box.h,(field.bottom-rect.top)/rect.height)+2/rect.height)-t;
+        if(!(w>0&&h>0))return;
+        const canvas=await api.paintBackdrop(bytes,page,{l,t,w,h},wrap.clientWidth);
+        if(closed || !valid() || ticket!==revision){canvas.width=canvas.height=0;return;}
+        const layer=document.createElement('div');layer.className='inlineTextBackdrop inlinePdfPreview';layer.setAttribute('aria-hidden','true');
+        Object.assign(layer.style,{left:100*l+'%',top:100*t+'%',width:100*w+'%',height:100*h+'%'});
+        layer.append(canvas);(backdrop||wrap._tiles?.layer||wrap._tileFallback?.layer||wrap.querySelector(':scope > canvas')).after(layer);
+        draftLayer=layer;showTyping();
+      }catch{}finally{
+        painting=false;
+        if(!closed && dirty && ticket!==revision)draftTimer=setTimeout(paintPdfPreview,100);
+      }
     }
     async function prepareBackdrop(){
       if(!dirty || !valid() || closed || backdropTask || backdropWidth===wrap.clientWidth)return;
@@ -541,17 +591,17 @@ export function createInlineTextEditor(api){
         showTyping();
       }catch(error){
         cleanPage=null;
-        if(!closed && dirty){note.textContent=error.message+' · '+valueOf();note.hidden=false;}
+        if(!closed && dirty){note.textContent=error.message;note.hidden=false;}
       }finally{
         backdropTask=false;
         if(!closed && dirty && width!==wrap.clientWidth)prepareBackdrop();
       }
     }
-    const observer=new ResizeObserver(()=>{place();prepareBackdrop();});observer.observe(wrap);
+    const observer=new ResizeObserver(()=>{place();prepareBackdrop();queuePdfPreview();});observer.observe(wrap);
     const changes=new MutationObserver(()=>{if(!wrap.isConnected || !api.valid(ctx) || !api.editable())close();});
     changes.observe(wrap.parentElement.parentElement,{childList:true,subtree:true});
     function close(){
-      if(closed)return;closed=true;backdrop?.remove();releaseFaces();observer.disconnect();changes.disconnect();holder.remove();
+      if(closed)return;closed=true;clearTimeout(draftTimer);draftLayer?.remove();backdrop?.remove();releaseFaces();observer.disconnect();changes.disconnect();holder.remove();note.remove();
       if(session?.holder===holder)session=null;
       if(dirty)api.draft(false);
     }
@@ -597,7 +647,7 @@ export function createInlineTextEditor(api){
       size();
       const changed=value.normalize('NFC')!==original.normalize('NFC');
       if(changed!==dirty){dirty=changed;api.draft(changed);}
-      showTyping();prepareBackdrop();
+      showTyping();prepareBackdrop();queuePdfPreview();
     });
     input.addEventListener('keydown',e=>{
       e.stopPropagation();
@@ -606,7 +656,7 @@ export function createInlineTextEditor(api){
       else if(e.key==='Enter' && (e.ctrlKey||e.metaKey||(!e.shiftKey&&lines.length===1))){e.preventDefault();finish();}
       else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();finish().then(ok=>{if(ok)api.save();});}
     });
-    input.addEventListener('blur',e=>{if(!holder.contains(e.relatedTarget) && !closed && !input.readOnly)finish();});
+    input.addEventListener('blur',e=>{if(!holder.contains(e.relatedTarget) && !note.contains(e.relatedTarget) && !closed && !input.readOnly)finish();});
     place();size();focusInlineText(input,point);
   }
   return {edit,settle:()=>session?.finish()??true};
