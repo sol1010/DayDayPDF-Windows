@@ -78,6 +78,45 @@ async function run() {
     async function content(k) {return (await page.evaluate(k=>groupCheck.strings(k),k)).replace(/\s/g,'');}
 
 
+    const table=await PDFDocument.create(), grid=table.addPage([400,320]);
+    table.registerFontkit(fontkit);
+    const cellFont=await table.embedFont(fs.readFileSync(path.join(root,'assets/windows-vendor/fonts/SpoqaHanSansRegular.ttf')),{subset:false});
+    const cells=['총 물량','기 검사 물량','금회 검사 물량','검사 물량 누계'];
+    const cellsX=[], parts=table.context.obj([]);let cellX=18;
+    for(const label of cells){
+      cellsX.push(cellX);
+      if(parts.size())parts.push(libPDF.PDFNumber.of(-3100));
+      parts.push(cellFont.encodeText(label));
+      cellX+=cellFont.widthOfTextAtSize(label,10)+31;
+    }
+    function showRow(fontKey,y,op){
+      grid.pushOperators(libPDF.beginText(),libPDF.setFontAndSize(fontKey,10),libPDF.setTextMatrix(1,0,0,1,18,y),op,libPDF.endText());
+    }
+    showRow(grid.node.newFontDictionary('Header',cellFont.ref),220,libPDF.PDFOperator.of('TJ',[parts]));
+    const latin=await table.embedFont(libPDF.StandardFonts.Helvetica),latinKey=grid.node.newFontDictionary('Latin',latin.ref);
+    const padded='ONE          NEXT CELL';
+    showRow(latinKey,165,libPDF.PDFOperator.of('Tj',[libPDF.PDFString.of(padded)]));
+    showRow(latinKey,112,libPDF.showText(latin.encodeText(padded)));
+    table.addPage([400,320]).drawText('untouched',{x:22,y:200,size:12,font:latin});
+    await open(Buffer.from(await table.save()),'columns.pdf');await page.keyboard.press('Control+e');
+    for(let i=0;i<cells.length;i++){
+      await dbl(cellsX[i]+3,224);await expectValue(cells[i]);await field.press('Escape');
+    }
+    await page.mouse.click(...await point(cellsX[1]-15,224));
+    assert.equal(await page.locator('#pg0 .origBox').count(),0);
+    const rightX=18+latin.widthOfTextAtSize('ONE          ',10)+2;
+    await dbl(rightX,168);await expectValue('NEXT CELL');await field.press('Escape');
+    await dbl(20,168);await expectValue('ONE');await field.press('Escape');
+    await dbl(rightX,115);await expectValue('NEXT CELL');await field.press('Escape');
+    await dbl(cellsX[1]+3,224);await apply('기 검사 물량5');
+    const savedTable=Buffer.from(await page.evaluate(async()=>Array.from(await groupCheck.save())));
+    await open(savedTable,'columns-saved.pdf');
+    for(let i=0;i<cells.length;i++){
+      await dbl(cellsX[i]+3,224);await expectValue(cells[i]+(i===1?'5':''));await field.press('Escape');
+    }
+    assert.equal(await content(1),'untouched');
+    console.log('PASS separately edited distant cells in a single PDF text run, spacing, save and reopen');
+
     const inkDoc=await PDFDocument.create(), inkPage=inkDoc.addPage([400,320]);
     inkDoc.registerFontkit(fontkit);
     const ko=await inkDoc.embedFont(fs.readFileSync(path.join(root,'assets/windows-vendor/fonts/SpoqaHanSansRegular.ttf')),{subset:false});

@@ -95,6 +95,7 @@ import { createOverlayEditorFeature } from './features/overlay-editor/overlay-ed
 import { createImageHandlingFeature } from './features/image-handling/image-handling.js';
 import { pdfObjectBounds, transformPdfObject } from './features/original-editor/object-bounds.js';
 import { readOriginalTextFace, installedTextFace, sourceCovers } from './features/original-editor/pdf-text-face.js';
+import { splitPageTextColumns } from './features/original-editor/text-columns.js';
 import { indexTextBlocks, textBlock, displayBlocks, hitBlock, expandHits, createInlineTextEditor } from './features/original-editor/inline-text-editor.js';
 import { createOriginalSourceEditor } from './features/original-editor/original-source-editor.js';
 import {
@@ -10801,10 +10802,47 @@ const annotCache = new Map();
 const ANNOT_NAMES = { 1: '메모', 3: '텍스트 주석', 4: '선', 5: '사각형', 6: '원', 7: '다각형',
                       8: '폴리라인', 9: '형광펜', 10: '밑줄', 11: '물결 밑줄', 12: '취소선',
                       13: '스탬프', 15: '잉크' };  
-async function origScanBatch(src, idxs) {
-  const need = idxs.filter(i => !origCache.has(src + ':' + i) || !annotCache.has(src + ':' + i));
-  if (!need.length) return;
-  await withPdfiumDoc(sources.get(src).bytes, async (F, M, doc) => {
+const originalEditCopies=new WeakMap(), originalScanTasks=new WeakMap();
+function originalEditBytes(bytes){return originalEditCopies.get(bytes)?.bytes || bytes;}
+async function originalEditLib(src){return originalEditCopies.get(sources.get(src).bytes)?.doc || getLibDoc(src);}
+function withOriginalPdf(bytes,callback){return withPdfiumDoc(originalEditBytes(bytes),callback);}
+
+async function origScanBatch(src,idxs){
+  const source=sources.get(src);
+  if(!source)return;
+  const previous=originalScanTasks.get(source) || Promise.resolve();
+  const task=previous.catch(()=>{}).then(async()=>{
+    const need=idxs.filter(i=>!origCache.has(src+':'+i) || !annotCache.has(src+':'+i));
+    if(!need.length)return;
+    const rows=await scanOriginalPages(src,need,true);
+    const candidates=[...rows.values()].filter(row=>row.wide);
+    if(candidates.length){
+      try{
+        const doc=await pdfLib.raw.PDFDocument.load(originalEditBytes(source.bytes),{updateMetadata:false});
+        const changed=candidates.filter(row=>{
+          try{return splitPageTextColumns(doc,doc.getPage(row.idx),pdfLib.raw);}
+          catch(error){console.warn('Cannot split text columns',error);return false;}
+        });
+        if(changed.length){
+          const bytes=await doc.save({useObjectStreams:false});
+          const refined=await scanOriginalPages(src,changed.map(row=>row.idx),false,bytes);
+          if(refined.size===changed.length){
+            originalEditCopies.set(source.bytes,{bytes,doc});
+            for(const row of refined.values())rows.set(row.idx,row);
+          }
+        }
+      }catch(error){console.warn('Cannot prepare text columns',error);}
+    }
+    for(const row of rows.values()){
+      origCache.set(src+':'+row.idx,row.objs);annotCache.set(src+':'+row.idx,row.annots);
+    }
+  });
+  originalScanTasks.set(source,task);
+  try{await task;}finally{if(originalScanTasks.get(source)===task)originalScanTasks.delete(source);}
+}
+async function scanOriginalPages(src,need,checkSpacing,bytes=originalEditBytes(sources.get(src).bytes)){
+  const rows=new Map();
+  await withPdfiumDoc(bytes, async (F, M, doc) => {
     const buf = M.wasmExports.malloc(24);
     try {
       for (const idx of need) {
@@ -10827,8 +10865,9 @@ async function origScanBatch(src, idxs) {
                 if (F.FPDFPageObj_GetFillColor(o, buf, buf + 4, buf + 8, buf + 12))
                   alpha = new Uint32Array(M.HEAPU8.buffer, buf, 4)[3] / 255;
                 obj.invisible = isInvisiblePdfText({ renderMode, alpha });
-                if (obj.invisible && !textPage) textPage = F.FPDFText_LoadPage(pg);
-                if (obj.invisible && textPage) {
+                const flat = bounds[0] === bounds[2] || bounds[1] === bounds[3];
+                if ((obj.invisible || flat) && !textPage) textPage = F.FPDFText_LoadPage(pg);
+                if ((obj.invisible || flat) && textPage) {
                   const length = F.FPDFTextObj_GetText(o, textPage, 0, 0);
                   const ptr = M.wasmExports.malloc(length);
                   try {
@@ -10837,6 +10876,7 @@ async function origScanBatch(src, idxs) {
                       obj.text = new TextDecoder('utf-16le').decode(M.HEAPU8.slice(ptr, ptr + length)).replace(/\0+$/, '');
                     }
                   } finally { M.wasmExports.free(ptr); }
+                  if (flat && obj.text && !obj.text.trim()) continue;
                 }
               }
               objs.push(obj);
@@ -10872,13 +10912,13 @@ async function origScanBatch(src, idxs) {
             }
             F.FPDFPage_CloseAnnot(a);
           }
-          indexTextBlocks(F,M,pg,objs);
-          origCache.set(src + ':' + idx, objs);
-          annotCache.set(src + ':' + idx, annots);
+          const wide=indexTextBlocks(F,M,pg,objs,checkSpacing);
+          rows.set(idx,{idx,objs,annots,wide});
         } finally { F.FPDF_ClosePage(pg); }
       }
     } finally { M.wasmExports.free(buf); }
   });
+  return rows;
 }
 async function origScanPage(p) {
   const key = p.src + ':' + p.idx;
@@ -10978,7 +11018,7 @@ async function origShowAnnotBar(k, hit) {
     const p = editorStore.pages[k];
     const st = { stroke: '#d32f2f', fill: '', strokeOp: 1, fillOp: 1, sw: 2, strokeOn: true };
     try {  
-      await withPdfiumDoc(sources.get(p.src).bytes, async (F, M, doc) => {
+      await withOriginalPdf(sources.get(p.src).bytes, async (F, M, doc) => {
         const pg = F.FPDF_LoadPage(doc, p.idx);
         if (!pg) return;
         try {
@@ -11030,7 +11070,7 @@ async function origShowShapeBar(k, hit) {
     const p = editorStore.pages[k];
     const st = { stroke: '#d32f2f', fill: '', strokeOp: 1, fillOp: 1, sw: 1, strokeOn: true };
     let fillMode = 0;
-    await withPdfiumDoc(sources.get(p.src).bytes, async (F, M, doc) => {
+    await withOriginalPdf(sources.get(p.src).bytes, async (F, M, doc) => {
       const pg = F.FPDF_LoadPage(doc, p.idx);
       if (!pg) return;
       try {
@@ -11319,7 +11359,7 @@ async function origSelect(k, hits, keepOverlay = false) {
 let origTextSel = null;   
 async function origReadTextStyle(p, i) {
   const st = { size: 0, color: '#000000', alpha: 1, fam: '', weight: 0, renderMode: 0 };
-  await withPdfiumDoc(sources.get(p.src).bytes, async (F, M, doc) => {
+  await withOriginalPdf(sources.get(p.src).bytes, async (F, M, doc) => {
     const pg = F.FPDF_LoadPage(doc, p.idx);
     if (!pg) throw new Error('페이지 로드 실패');
     try {
@@ -11361,7 +11401,7 @@ async function origReadTextStyle(p, i) {
 }
 async function origReadTextContent(p, i) {
   let text = '';
-  await withPdfiumDoc(sources.get(p.src).bytes, async (F, M, doc) => {
+  await withOriginalPdf(sources.get(p.src).bytes, async (F, M, doc) => {
     const pg = F.FPDF_LoadPage(doc, p.idx);
     if (!pg) throw new Error('페이지 로드 실패');
     try {
@@ -11600,7 +11640,7 @@ async function origApplyOcrText(k, hit, newText, style = {}, prepared = null) {
     if (style.ocrSize) model = { ...model, size: style.ocrSize * model.frame.scale };
     const patch = composeOcrRasterEdit(model, newText, origOcrCanvas, { restyle, color: style.ocrColor });
     const snap = makeSnap();
-    const removed = await withPdfiumDoc(sources.get(src).bytes, async (F, M, doc) => {
+    const removed = await withOriginalPdf(sources.get(src).bytes, async (F, M, doc) => {
       const page = F.FPDF_LoadPage(doc, idx);
       try {
         removeTextForReplacement(F, page, hit.i);
@@ -11834,7 +11874,7 @@ async function isolatePageSource(p) {
   const shared = editorStore.pages.some(q => q !== p && q.src === p.src) ||
                  editorStore.documents.some(d => d.pages !== editorStore.pages && d.pages.some(q => q !== p && q.src === p.src));
   if (!shared && s.doc.numPages === 1 && p.idx === 0) return;
-  const lib = await pdfLib.raw.PDFDocument.load(s.bytes);
+  const lib = await originalEditLib(p.src);
   const nd = await pdfLib.raw.PDFDocument.create();
   const [pg] = await nd.copyPages(lib, [p.idx]);
   nd.addPage(pg);
@@ -11865,7 +11905,7 @@ async function origApply(k, mutator, msg, keepSel, skipSnap, commit = null) {
   try {
     const snap = makeSnap();  
     await isolatePageSource(p);
-    const outBytes = await withPdfiumDoc(sources.get(p.src).bytes, async (F, M, doc) => {
+    const outBytes = await withOriginalPdf(sources.get(p.src).bytes, async (F, M, doc) => {
       const pg = F.FPDF_LoadPage(doc, p.idx);
       if (!pg) throw new Error('페이지 로드 실패');
       try {
@@ -11935,7 +11975,7 @@ async function origOcrVisualOperation(k, idxs, matrix, msg, commit = null) {
     }
     if (!unchanged()) return false;
     const snap = makeSnap();
-    const edited = await withPdfiumDoc(sources.get(src).bytes, async (F, M, doc) => {
+    const edited = await withOriginalPdf(sources.get(src).bytes, async (F, M, doc) => {
       const pg = F.FPDF_LoadPage(doc, idx);
       try {
         for (const i of [...idxs].sort((a, b) => b - a)) {
@@ -12041,7 +12081,7 @@ async function origTransform(k, idxs, m, msg, commit = null) {
 }
 
 async function origFilteredBytes(p, keepFn, stripAnnots = false) {
-  return withPdfiumDoc(sources.get(p.src).bytes, async (F, M, doc) => {
+  return withOriginalPdf(sources.get(p.src).bytes, async (F, M, doc) => {
     const pg = F.FPDF_LoadPage(doc, p.idx);
     if (!pg) throw new Error('페이지 로드 실패');
     try {
@@ -12069,7 +12109,7 @@ async function origFilteredBytes(p, keepFn, stripAnnots = false) {
 }
 
 async function origAnnotOnlyBytes(p, keepA) {
-  return withPdfiumDoc(sources.get(p.src).bytes, async (F, M, doc) => {
+  return withOriginalPdf(sources.get(p.src).bytes, async (F, M, doc) => {
     const pg = F.FPDF_LoadPage(doc, p.idx);
     if (!pg) throw new Error('페이지 로드 실패');
     try {
@@ -12315,7 +12355,7 @@ async function origDuplicate(k, idxs, ddx, ddy, rotateDeg, rotateCenter, group =
   try {
     const snap = makeSnap();
     await isolatePageSource(p);
-    const srcB = sources.get(p.src).bytes;
+    const srcB = originalEditBytes(sources.get(p.src).bytes);
     const A = await pdfLib.raw.PDFDocument.load(srcB);
     const page = A.getPage(0);
     if (idxs.length) {
@@ -12502,7 +12542,7 @@ const inlineTextEditor = createInlineTextEditor({
     inlineDraftDocument = changed ? editorStore.activeDocument : null;
     publishDesktopDocumentState();
   },
-  readSource:getLibDoc,
+  readSource:originalEditLib,
   paintBackdrop:(bytes,page,box,width)=>withRegionSource(bytes,async id=>{
     const model={...page,src:id,idx:0};
     const size=await getViewport(model,1);
@@ -12524,7 +12564,7 @@ const inlineTextEditor = createInlineTextEditor({
     return local && (local.supportsKo || !/[가-힣]/u.test(text)) ? local.key : resolveEditablePdfFont(family,text).key;
   },
   makeFontkit: weight => createAlignedSubsetFontkit(fontkit,{weight}), pdf: pdfLib.raw,
-  withDocument: withPdfiumDoc, removeText: removeTextForReplacement, saveCopy: savePdfiumCopy,
+  withDocument: withOriginalPdf, removeText: removeTextForReplacement, saveCopy: savePdfiumCopy,
   scanAppearance: async (...args) => (await loadEditorDocumentRuntime()).scanAppearance(...args),
   label: multi => uiText(multi ? '문단 편집' : '한 줄 편집')
 });
@@ -12538,7 +12578,7 @@ async function origEditText(k, hit) {
   const F0 = await getPdfium();
   if (typeof F0.FPDFText_SetText === 'function') return origInlineEditText(k, hit);
   let text = '', fsize = 0, color = '#000000';
-  await withPdfiumDoc(sources.get(p.src).bytes, async (F, M, doc) => {
+  await withOriginalPdf(sources.get(p.src).bytes, async (F, M, doc) => {
     const pg = F.FPDF_LoadPage(doc, p.idx);
     if (!pg) throw new Error('페이지 로드 실패');
     try {
@@ -12608,7 +12648,7 @@ async function origInlineEditText(k, hit) {
   const invisible = isInvisiblePdfText(sourceStyle);
   if (invisible) return origEditOcrText(k, hit, sourceStyle);
   let text = '', fsize = 0, color = '#000000', famName = '', fweight = 0, pageText = '', fembedded = true;
-  await withPdfiumDoc(sources.get(p.src).bytes, async (F, M, doc) => {
+  await withOriginalPdf(sources.get(p.src).bytes, async (F, M, doc) => {
     const pg = F.FPDF_LoadPage(doc, p.idx);
     if (!pg) throw new Error('페이지 로드 실패');
     try {

@@ -44,7 +44,25 @@ function readRules(F,M,pg,objects,ptr,bounds) {
     return large.some(rule=>intersectsRule(a,b,rule));
   };
 }
-export function indexTextBlocks(F,M,pg,objects) {
+function hasWideTextGap(F,M,pg,candidates,ptr) {
+  if(!candidates.size)return false;
+  const tp=F.FPDFText_LoadPage(pg);
+  if(!tp)return false;
+  try{
+    for(let i=0,count=F.FPDFText_CountChars(tp);i<count;i++){
+      const run=candidates.get(F.FPDFText_GetTextObject(tp,i));
+      if(!run)continue;
+      const code=F.FPDFText_GetUnicode(tp,i);
+      if(code<=32 || code===160 || !F.FPDFText_GetCharOrigin(tp,i,ptr,ptr+8))continue;
+      const xy=new Float64Array(M.HEAPU8.buffer,ptr,2), at=project(xy,run.axis);
+      if(run.last!==undefined && at-run.last>1.5*run.em)return true;
+      run.last=at;
+    }
+    return false;
+  }finally{F.FPDFText_ClosePage(tp);}
+}
+export function indexTextBlocks(F,M,pg,objects,checkSpacing=false) {
+  const candidates=new Map();
   const byId=new Map(), bins=new Map(),ptr=M.wasmExports.malloc(24);
   try {
     for(const entry of objects) {
@@ -61,6 +79,7 @@ export function indexTextBlocks(F,M,pg,objects) {
       if(!bin){bin={axis:[m[0]/sx,m[1]/sx],parts:[]};bins.set(key,bin);}
       const axis=bin.axis,normal=[-axis[1],axis[0]],origin=m.slice(4),b=entry.b;
       const [left,right]=extent(b,axis);
+      if(checkSpacing && right-left>2*sx/sy*size)candidates.set(obj,{axis,em:size*sx/sy});
       bin.parts.push({i:entry.i,entry,b,origin,matrix:m,size,base:project(origin,normal),left,right,
         center:[(b[0]+b[2])/2,(b[1]+b[3])/2]});
     }
@@ -88,6 +107,7 @@ export function indexTextBlocks(F,M,pg,objects) {
       finish();
     }
     pageIndexes.set(objects,{byId,barrier});
+    return hasWideTextGap(F,M,pg,candidates,ptr);
   } finally { M.wasmExports.free(ptr); }
 }
 export function textBlock(objects,hit){return hit && !hit.isA && pageIndexes.get(objects)?.byId.get(hit.i);}
