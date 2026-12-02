@@ -1,4 +1,4 @@
-﻿param([switch]$Uninstall, [string]$PipePort, [string]$EmfPort)
+﻿param([switch]$Uninstall, [string]$PipePort, [string]$EmfPort, [switch]$CheckConfiguration)
 $ErrorActionPreference = 'Stop'
 if (-not $PipePort.StartsWith('\\.\pipe\DaydayPDF.Print.S-1-5-')) { throw '인쇄 포트 경로가 올바르지 않습니다.' }
 if ($EmfPort -notmatch '^\\\\\.\\pipe\\DaydayPDF Port-[A-F0-9]{12}$') { throw 'DaydayPDF 전용 포트 이름이 올바르지 않습니다.' }
@@ -69,7 +69,8 @@ function Test-LegacyQueue($p) {
 }
 function Test-PipePrinter($p) { $p -and $p.DriverName -eq $native -and $p.Comment -eq $pipeComment -and $p.PortName -in @($PipePort, 'PORTPROMPT:') }
 function Assert-Idle($printerName) {
-    if (Get-PrintJob -PrinterName $printerName -ErrorAction Stop) { throw "$printerName 인쇄가 끝난 뒤 다시 시도하세요." }
+    $job = Get-PrintJob -PrinterName $printerName -ErrorAction Stop | Select-Object -First 1
+    if ($job) { throw "$printerName 작업 $($job.ID) · $($job.JobStatus). 대기열이 비면 다시 시도하세요." }
 }
 function Remove-OldPort {
     if ((Get-PrinterPort -Name $PipePort -ErrorAction SilentlyContinue) -and !(Get-Printer | Where-Object PortName -eq $PipePort)) {
@@ -91,6 +92,14 @@ $legacy = $p -and $p.DriverName -eq $oldDriver -and $p.PortName -eq 'NUL:' -and 
 $fromNamedPipe = $marked -and $p.DriverName -eq $driver -and $p.PortName -eq $previousEmfPort
 $unified = $legacy -or $fromNamedPipe -or ($marked -and $p.DriverName -eq $driver -and $p.PortName -eq $EmfPort)
 $pipe = Test-PipePrinter $p
+if ($CheckConfiguration) {
+    if (!$marked -or $fast -or !$p -or $p.DriverName -ne $driver -or $p.PortName -ne $EmfPort -or
+        !$p.KeepPrintedJobs -or $p.Location -ne $location -or ([int]$p.PrinterStatus -band 1) -or $p.Comment -in $migrationComments) { exit 10 }
+    $port = Get-PrinterPort -Name $EmfPort -ErrorAction SilentlyContinue
+    if (!$port -or $port.PortMonitor -ne 'DaydayPDF Port Monitor') { exit 10 }
+    if (!(Get-Printer | Where-Object { $_.DriverName -eq $native -and $_.PortName -eq 'PORTPROMPT:' -and $_.Name -ne $name })) { exit 10 }
+    exit 0
+}
 if ($Uninstall) {
     if ($unified -or $pipe) { Assert-Idle $name }
     if ($fast) { Assert-Idle $oldName }

@@ -102,18 +102,28 @@ internal static class Program
             : "PC 편집기와 DaydayPDF 가상 프린터를 설치합니다.\n다른 프로그램에서 DaydayPDF로 출력하면 저장 창 없이 편집기에서 열립니다. 인쇄 수신기는 Windows 로그인 시 백그라운드에서 시작합니다.\n\n설치 위치: " + InstallRoot };
         panel.Children.Add(status);
         var button = new Button { Content = uninstall ? "제거" : "설치 및 업데이트", Height = 38 };
-        bool completed = false;
+        bool completed = false, working = false;
+        using var cancel = new CancellationTokenSource();
+        window.Closing += (_, e) => {
+            if (!working) return;
+            e.Cancel = true;
+            cancel.Cancel();
+        };
         button.Click += async (_, _) => {
             if (completed) { window.Close(); return; }
-            button.IsEnabled = false; status.Text = uninstall ? "제거 중…" : "설치 중…";
+            working = true; button.IsEnabled = false; status.Text = uninstall ? "제거 중…" : "설치 중…";
             try {
-                await Task.Run(() => { if (uninstall) Uninstall(); else Install(); });
+                await Task.Run(() => { if (uninstall) Uninstall(); else Install(text => window.Dispatcher.Invoke(() => { status.Text = text; }), cancel.Token); });
                 status.Text = uninstall ? "제거했습니다. 이 창을 닫으면 설치 프로그램 파일도 삭제됩니다."
                     : "설치했습니다. 시작 메뉴에서 DaydayPDF를 실행할 수 있습니다.";
                 button.Content = "닫기"; button.IsEnabled = true;
                 completed = true;
+            } catch (OperationCanceledException) when (cancel.IsCancellationRequested) {
             } catch (Exception error) {
                 status.Text = "완료하지 못했습니다.\n" + error.Message; button.IsEnabled = true;
+            } finally {
+                working = false;
+                if (cancel.IsCancellationRequested) window.Close();
             }
         };
         panel.Children.Add(button); window.Content = panel;
@@ -138,16 +148,50 @@ internal static class Program
             throw new IOException("설치 폴더에 다른 파일이 있습니다. 기존 폴더를 확인하세요.");
     }
 
-    private static bool InstalledEditorMatches(Stream payload)
+    private static bool InstalledMatches(string path, Stream payload)
     {
-        if (!payload.CanSeek || !File.Exists(Executable)) return false;
-        using var file = File.Open(Executable, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        if (!payload.CanSeek || !File.Exists(path)) return false;
+        using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         if (file.Length != payload.Length) return false;
         try { return System.Security.Cryptography.SHA256.HashData(file).AsSpan().SequenceEqual(System.Security.Cryptography.SHA256.HashData(payload)); }
         finally { payload.Position = 0; }
     }
 
-    private static void Install()
+    private static bool ReceiverRunning()
+    {
+        var processes = Process.GetProcessesByName("DaydayPDF.PrintReceiver");
+        try { return processes.Length != 0; }
+        finally { foreach (var process in processes) process.Dispose(); }
+    }
+
+    private static string? PendingSetupWork(bool inspectJobs, bool preserveQueue, bool updateEditor)
+    {
+        if (inspectJobs)
+        {
+            using var server = new LocalPrintServer();
+            using var queues = server.GetPrintQueues();
+            foreach (var queue in queues)
+            {
+                if (!queue.Name.Equals(Product, StringComparison.OrdinalIgnoreCase) && !IsLegacyQueue(queue)) continue;
+                using var jobs = queue.GetPrintJobInfoCollection();
+                foreach (var job in jobs)
+                {
+                    var status = job.JobStatus;
+                    if (SetupPrintGate.Blocks(status, preserveQueue))
+                        return $"{queue.Name} 작업 {job.JobIdentifier} · {SetupPrintGate.Describe(status)}";
+                }
+            }
+        }
+        if (updateEditor && File.Exists(Executable))
+        {
+            try { using var file = File.Open(Executable, FileMode.Open, FileAccess.ReadWrite, FileShare.None); }
+            catch (IOException error) when ((error.HResult & 0xffff) is 32 or 33)
+            { return "편집기를 사용 중입니다. 열린 PDF를 저장하고 DaydayPDF를 종료해 주세요."; }
+        }
+        return null;
+    }
+
+    private static void Install(Action<string>? report = null, CancellationToken cancel = default)
     {
         using var lockFile = AcquireSetupLock();
         RequireOwnedDirectory();
@@ -156,19 +200,28 @@ internal static class Program
         using Stream pdfIcon = Assembly.GetExecutingAssembly().GetManifestResourceStream("DaydayPDF.pdf.ico")
             ?? throw new IOException("PDF 파일 아이콘이 없습니다.");
         Directory.CreateDirectory(InstallRoot);
-        bool updateEditor = !InstalledEditorMatches(payload), replacedEditor = false;
-        if (updateEditor && File.Exists(Executable)) using (File.Open(Executable, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
-        using (var server = new LocalPrintServer())
-        using (var queues = server.GetPrintQueues())
-            if (queues.Any(queue => (queue.Name == Product || IsLegacyQueue(queue)) && queue.NumberOfJobs > 0))
-                throw new IOException("DaydayPDF 인쇄가 끝난 뒤 업데이트하세요.");
+        using Stream receiver = Assembly.GetExecutingAssembly().GetManifestResourceStream("DaydayPDF.PrintReceiver.exe")
+            ?? throw new IOException("인쇄 수신기 파일이 없습니다.");
+        bool updateEditor = !InstalledMatches(Executable, payload), replacedEditor = false;
+        bool updateReceiver = !InstalledMatches(ReceiverPath, receiver);
+        bool configured = RunPrinterScript(false, checkOnly: true);
+        bool stopReceiver = false, replacedReceiver = false;
+        string? Pending()
+        {
+            stopReceiver = updateReceiver && ReceiverRunning();
+            return PendingSetupWork(SetupPrintGate.NeedsQueueCheck(configured, stopReceiver), configured, updateEditor);
+        }
+        SetupPrintGate.Wait(Pending, report, cancel);
         string staging = Path.Combine(InstallRoot, "DaydayPDF.new");
         string backup = Path.Combine(InstallRoot, "DaydayPDF.previous");
-        string receiverBackup = ReceiverPath + ".previous";
+        string receiverBackup = ReceiverPath + ".previous", receiverStaging = ReceiverPath + ".new";
+        bool hadReceiver = File.Exists(ReceiverPath);
         string iconBackup = PdfIconPath + ".previous";
         bool hadPdfIcon = File.Exists(PdfIconPath);
         NativePortMonitor.Ensure(false);
-        StopReceiver();
+        if (!configured) SetupPrintGate.Wait(Pending, report, cancel);
+        cancel.ThrowIfCancellationRequested();
+        if (stopReceiver) StopReceiver();
         try
         {
             if (updateEditor)
@@ -178,14 +231,17 @@ internal static class Program
                 else File.Move(staging, Executable);
             }
             File.WriteAllText(Marker, "DaydayPDF.Setup.v1");
-            if (File.Exists(ReceiverPath)) File.Copy(ReceiverPath, receiverBackup, true);
-            using (var receiver = Assembly.GetExecutingAssembly().GetManifestResourceStream("DaydayPDF.PrintReceiver.exe")
-                ?? throw new IOException("인쇄 수신기 파일이 없습니다."))
-            using (var destination = File.Create(ReceiverPath)) receiver.CopyTo(destination);
+            if (updateReceiver)
+            {
+                using (var destination = File.Create(receiverStaging)) receiver.CopyTo(destination);
+                if (hadReceiver) File.Replace(receiverStaging, ReceiverPath, receiverBackup, true);
+                else File.Move(receiverStaging, ReceiverPath);
+                replacedReceiver = true;
+            }
             if (hadPdfIcon) File.Copy(PdfIconPath, iconBackup, true);
             using (var destination = File.Create(PdfIconPath)) pdfIcon.CopyTo(destination);
             StartReceiver();
-            RunPrinterScript(false);
+            if (!configured) RunPrinterScript(false);
             string self = Environment.ProcessPath ?? throw new IOException("설치 프로그램 경로를 찾지 못했습니다.");
             if (!self.Equals(SetupPath, StringComparison.OrdinalIgnoreCase)) File.Copy(self, SetupPath, true);
             RegisterApplication();
@@ -196,15 +252,18 @@ internal static class Program
         }
         catch
         {
-            StopReceiver();
-            if (File.Exists(receiverBackup)) File.Move(receiverBackup, ReceiverPath, true);
+            if (replacedReceiver) {
+                StopReceiver();
+                if (hadReceiver) File.Move(receiverBackup, ReceiverPath, true);
+                else File.Delete(ReceiverPath);
+            }
             if (replacedEditor && File.Exists(backup)) File.Move(backup, Executable, true);
             if (File.Exists(iconBackup)) File.Move(iconBackup, PdfIconPath, true);
             else if (!hadPdfIcon) File.Delete(PdfIconPath);
-            if (File.Exists(ReceiverPath)) StartReceiver();
+            if (stopReceiver && File.Exists(ReceiverPath)) StartReceiver();
             throw;
         }
-        finally { File.Delete(staging); }
+        finally { File.Delete(staging); File.Delete(receiverStaging); }
     }
 
     private static void RegisterApplication()
@@ -281,12 +340,12 @@ internal static class Program
         Process.Start(start)?.Dispose();
     }
 
-    private static void RunPrinterScript(bool uninstall)
+    private static bool RunPrinterScript(bool uninstall, bool checkOnly = false)
     {
         using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("InstallPrinter.ps1")!;
         string script = new StreamReader(stream).ReadToEnd();
-        script = script.Replace("param([switch]$Uninstall, [string]$PipePort, [string]$EmfPort)",
-            "$Uninstall = " + (uninstall ? "$true" : "$false") + "; $PipePort = '" + PrintInbox.PortName.Replace("'", "''") + "'; $EmfPort = '" + PrintInbox.EmfPortName.Replace("'", "''") + "'");
+        script = script.Replace("param([switch]$Uninstall, [string]$PipePort, [string]$EmfPort, [switch]$CheckConfiguration)",
+            "$CheckConfiguration = " + (checkOnly ? "$true" : "$false") + "; $Uninstall = " + (uninstall ? "$true" : "$false") + "; $PipePort = '" + PrintInbox.PortName.Replace("'", "''") + "'; $EmfPort = '" + PrintInbox.EmfPortName.Replace("'", "''") + "'");
         var start = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe")) {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
@@ -296,13 +355,15 @@ internal static class Program
         using var process = Process.Start(start) ?? throw new IOException("프린터 설치를 시작하지 못했습니다.");
         Task<string> stdout = process.StandardOutput.ReadToEndAsync(), stderr = process.StandardError.ReadToEndAsync();
         if (!process.WaitForExit(180000)) throw new IOException("프린터 설치가 지연되고 있습니다. Windows 기능 상태를 확인한 뒤 다시 시도하세요.");
-        if (process.ExitCode == 740) {
+        if (checkOnly && process.ExitCode == 10) return false;
+        if (process.ExitCode == 740 && !checkOnly) {
             var elevated = new ProcessStartInfo(start.FileName) { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden };
             foreach (string argument in start.ArgumentList) elevated.ArgumentList.Add(argument);
             using var admin = Process.Start(elevated) ?? throw new IOException("Windows PDF 인쇄 기능을 활성화하지 못했습니다.");
             admin.WaitForExit();
             if (admin.ExitCode != 0) throw new IOException("Windows PDF 인쇄 기능 활성화에 실패했습니다. Windows 기능을 확인한 뒤 다시 설치하세요.");
         } else if (process.ExitCode != 0) throw new IOException("프린터 등록 실패: " + stderr.GetAwaiter().GetResult());
+        return true;
     }
 
     private static void StopReceiver()
@@ -321,9 +382,11 @@ internal static class Program
 
     private static void StartReceiver()
     {
+        string eventName = @"Local\DaydayPDF.PrintReceiver." + PrintInbox.UserKey + ".Ready";
+        try { using var ready = EventWaitHandle.OpenExisting(eventName); if (ready.WaitOne(0)) return; }
+        catch (WaitHandleCannotBeOpenedException) { }
         var start = new ProcessStartInfo(ReceiverPath) { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden };
         using var process = Process.Start(start) ?? throw new IOException("인쇄 수신기를 시작하지 못했습니다.");
-        string eventName = @"Local\DaydayPDF.PrintReceiver." + PrintInbox.UserKey + ".Ready";
         for (int attempt = 0; attempt < 200; attempt++)
         {
             try { using var ready = EventWaitHandle.OpenExisting(eventName); if (ready.WaitOne(100)) return; }

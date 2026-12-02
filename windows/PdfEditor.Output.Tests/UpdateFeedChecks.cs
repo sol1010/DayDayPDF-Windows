@@ -6,6 +6,8 @@ using System.Text;
 using System.Text.Json;
 using System.IO;
 using PdfEditor.Preview;
+using System.Printing;
+using DaydayPDF.Setup;
 
 internal static class UpdateFeedChecks
 {
@@ -56,8 +58,32 @@ internal static class UpdateFeedChecks
         canceled.Cancel();
         try { await feed.DownloadAsync(release, Stream.Null, canceled.Token); throw new Exception("Cancellation ignored"); }
         catch (OperationCanceledException) { }
+        CheckInstallerQueue();
         await CheckManualUpdates();
         Console.WriteLine("PASS stable feed, version, redirect, digest, length and cancellation");
+    }
+
+    private static void CheckInstallerQueue()
+    {
+        if (SetupPrintGate.NeedsQueueCheck(true, false) || !SetupPrintGate.NeedsQueueCheck(true, true) ||
+            !SetupPrintGate.NeedsQueueCheck(false, false)) throw new Exception("Incorrect receiver or queue preflight");
+        foreach (var state in new[] { PrintJobStatus.None, PrintJobStatus.Spooling, PrintJobStatus.Printing,
+            PrintJobStatus.Printed, PrintJobStatus.Printed | PrintJobStatus.Retained | PrintJobStatus.Completed,
+            PrintJobStatus.Retained, PrintJobStatus.Error, PrintJobStatus.Deleting, PrintJobStatus.Paused | PrintJobStatus.Completed })
+            if (!SetupPrintGate.Blocks(state, true)) throw new Exception($"Pending job ignored: {state}");
+        foreach (var state in new[] { PrintJobStatus.Completed, PrintJobStatus.Deleted, PrintJobStatus.Completed | PrintJobStatus.Retained })
+            if (SetupPrintGate.Blocks(state, true) || !SetupPrintGate.Blocks(state, false)) throw new Exception($"Unsafe queue change: {state}");
+
+        var prompts = new List<string>();
+        int poll = 0;
+        SetupPrintGate.Wait(() => ++poll < 3 ? "DaydayPDF 작업 12" : null, prompts.Add, default, 0);
+        if (poll != 3 || prompts.Count != 2 || !prompts[0].Contains("12")) throw new Exception("Installer did not resume");
+        using var canceled = new CancellationTokenSource();
+        try { SetupPrintGate.Wait(() => "busy", _ => canceled.Cancel(), canceled.Token, 0); throw new Exception("Installer ignored cancellation"); }
+        catch (OperationCanceledException) when (canceled.IsCancellationRequested) { }
+        try { SetupPrintGate.Wait(() => "pending", null, default); throw new Exception("Unattended update ignored active job"); }
+        catch (IOException error) when (error.Message == "pending") { }
+        Console.WriteLine("PASS manual setup waits, resumes and preserves pending receiver jobs");
     }
 
     private static async Task CheckManualUpdates()
