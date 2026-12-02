@@ -9387,22 +9387,49 @@ $('setUpdateCheck').onclick = () => {
   button.disabled = true;
   desktopHost.send({ type: button.dataset.command, apiVersion: 4 });
 };
+let latestUpdateState;
+$('stUpdate').onclick = openSettingsDialog;
+window.addEventListener('daydaypdf:languagechange', () => {
+  if (latestUpdateState) showUpdateState(latestUpdateState);
+});
 function showUpdateState(state) {
-  const messages = { off: '', checking: '새 버전 확인 중…', downloading: '설치 파일 다운로드 중…',
+  latestUpdateState = state;
+  const downloading = state.status === 'downloading';
+  const percent = state.totalBytes > 0 ? Math.min(100, Math.floor(100 * state.receivedBytes / state.totalBytes)) : 0;
+  const messages = { off: '자동 업데이트 꺼짐', checking: '새 버전 확인 중…', downloading: '설치 파일 다운로드 중…',
     current: '사용 가능한 새 버전이 없습니다.', available: '새 버전이 있습니다.',
     ready: state.enabled ? '다운로드 완료 · 앱을 닫으면 설치합니다.' : '설치할 준비가 되었습니다.',
+    verifying: '설치 파일 확인 중…', 'download-failed': '업데이트 파일을 받거나 확인하지 못했습니다. 다시 시도하세요.',
     installing: '설치 중…', failed: '업데이트를 확인하지 못했습니다. 다시 시도하세요.',
     'install-failed': '설치를 시작하지 못했습니다. 업데이트를 다시 확인하세요.' };
   const button = $('setUpdateCheck');
   const available = state.status === 'available', ready = state.status === 'ready';
-  button.dataset.command = ready ? 'update-install' : available ? 'update-download' : 'update-check';
-  setUiText(button, ready ? '설치 후 다시 열기' : available ? '업데이트 받기' : '업데이트 확인');
-  button.disabled = !state.available || ['checking', 'downloading', 'installing'].includes(state.status);
+  button.dataset.command = ready ? 'update-install' : (available || state.status === 'download-failed') ? 'update-download' : 'update-check';
+  setUiText(button, ready ? '설치 후 다시 열기' : (available || state.status === 'download-failed') ? '업데이트 받기' : '업데이트 확인');
+  button.disabled = !state.available || ['checking', 'downloading', 'verifying', 'installing'].includes(state.status);
   $('setAutoUpdate').disabled = !state.available || state.status === 'installing';
   $('setAutoUpdate').checked = state.enabled === true;
-  const version = state.version && (available || ready) ? state.version + ' · ' : '';
-  $('setUpdateStatus').textContent = version + uiText(
-    state.available ? messages[state.status] || '' : '설치본에서 사용할 수 있습니다.');
+  const version = state.version && (available || ready || downloading || state.status === 'verifying') ? state.version + ' · ' : '';
+  const description = state.available ? messages[state.status] || '' : '설치본에서 사용할 수 있습니다.';
+  const status = version + uiText(description);
+  $('setUpdateStatus').textContent = status;
+  $('setUpdateProgress').hidden = !downloading;
+  if (downloading) $('setUpdateProgress').value = percent;
+  const info = [];
+  if (state.installedVersion) info.push(uiText('설치 버전') + ' ' + state.installedVersion);
+  if (state.autoInstalled) info.push(uiText('자동 업데이트로 설치됨'));
+  if (state.previousInstallFailed) info.push(uiText('지난 자동 설치 미완료'));
+  if (state.checkedAt) info.push(uiText('마지막 확인') + ' ' + new Date(state.checkedAt).toLocaleString(
+    document.documentElement.lang || 'ko', { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' }));
+  if (downloading) info.push(percent + '%');
+  $('setUpdateInfo').textContent = info.join(' · ');
+  const badge = $('stUpdate');
+  const labels = { checking: '새 버전 확인 중…', downloading: '업데이트 다운로드', verifying: '설치 파일 확인 중…',
+    available: '새 업데이트', ready: state.enabled ? '종료 시 업데이트' : '업데이트 설치 가능',
+    installing: '설치 중…', failed: '업데이트 확인 실패', 'download-failed': '업데이트 다운로드 실패', 'install-failed': '업데이트 설치 실패' };
+  badge.hidden = !state.available || !labels[state.status];
+  badge.textContent = labels[state.status] ? uiText(labels[state.status]) + (downloading ? ' ' + percent + '%' : '') : '';
+  badge.title = status;
 }
 function openSettingsDialog() {
   if (desktopViewMode) desktopHost.send({ type: 'update-state', apiVersion: 4 });

@@ -22,6 +22,11 @@ internal sealed class DesktopUpdates
     private WindowsRelease? _ready;
     internal bool CanInstall => Available && _status == "ready" && _ready is not null;
     private string _status = "off";
+    private long _received;
+    private DateTimeOffset? _checkedAt;
+    private bool _autoInstalled;
+    private Version? _failedInstall;
+    private string CheckStamp => Path.Combine(_cache, "last-check");
     internal event Action? Changed;
     internal bool Enabled { get; private set; }
     internal bool Available { get; }
@@ -41,12 +46,27 @@ internal sealed class DesktopUpdates
         _launch = launch;
     }
 
-    internal object Snapshot => new { cmd = "update-state", enabled = Enabled, available = Available, status = _status, version = (_ready ?? _offered)?.Version.ToString() };
+    private static string DisplayVersion(Version version) => $"{version.Major}.{version.Minor:D2}.{version.Build:D2}.{version.Revision}";
+
+    internal object Snapshot => new
+    {
+        cmd = "update-state", enabled = Enabled, available = Available, status = _status,
+        version = (_ready ?? _offered) is { } release ? DisplayVersion(release.Version) : null,
+        installedVersion = DisplayVersion(_installed), autoInstalled = _autoInstalled, checkedAt = _checkedAt,
+        previousInstallFailed = _failedInstall is not null && _failedInstall > _installed && (_offered is null || _offered.Version == _failedInstall),
+        receivedBytes = _received, totalBytes = _offered?.Size ?? 0
+    };
 
     internal void Start()
     {
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("DayDayPDF-Windows/" + _installed);
         _timer.Tick += (_, _) => { if (Enabled) _ = Check(download: true); };
+        if (Available)
+        {
+            _autoInstalled = Equals(Registry.GetValue(Key, "LastAutoInstalledVersion", null), _installed.ToString());
+            Version.TryParse(Registry.GetValue(Key, "LastAutoFailedVersion", null) as string, out _failedInstall);
+            if (File.Exists(CheckStamp)) _checkedAt = File.GetLastWriteTimeUtc(CheckStamp);
+        }
         Enabled = Available && Equals(Registry.GetValue(Key, "Automatic", 0), 1);
         if (Enabled) { _timer.Start(); _ = Check(download: true); }
         else if (Available) Discard();
@@ -57,7 +77,7 @@ internal sealed class DesktopUpdates
         if (!Available || Enabled == enabled) return;
         Registry.SetValue(Key, "Automatic", enabled ? 1 : 0, RegistryValueKind.DWord);
         Enabled = enabled;
-        if (enabled) { _timer.Start(); _ = Check(download: true); }
+        if (enabled) { Changed?.Invoke(); _timer.Start(); _ = Check(download: true); }
         else
         {
             _timer.Stop();
@@ -86,16 +106,19 @@ internal sealed class DesktopUpdates
         string? temp = null;
         try
         {
+            _received = 0;
             SetStatus("checking");
             var feed = new GitHubReleaseFeed(_http);
             var release = await feed.LatestAsync(_installed, check.Token);
             check.Token.ThrowIfCancellationRequested();
+            _checkedAt = DateTimeOffset.UtcNow;
+            try { Directory.CreateDirectory(_cache); File.WriteAllBytes(CheckStamp, []); }
+            catch (IOException) { } catch (UnauthorizedAccessException) { }
             _offered = release;
             if (release is null) { _ready = null; Discard(); SetStatus("current"); return; }
             if (_ready == release && File.Exists(Setup)) { SetStatus("ready"); return; }
             _ready = null;
             if (!download && !Enabled) { SetStatus("available"); return; }
-            SetStatus("downloading");
             Directory.CreateDirectory(_cache);
             foreach (var partial in Directory.EnumerateFiles(_cache, "*.partial"))
             {
@@ -105,6 +128,7 @@ internal sealed class DesktopUpdates
             }
             if (File.Exists(Setup) && new FileInfo(Setup).Length == release.Size)
             {
+                SetStatus("verifying");
                 using var previous = File.OpenRead(Setup);
                 var digest = await SHA256.HashDataAsync(previous, check.Token);
                 check.Token.ThrowIfCancellationRequested();
@@ -116,11 +140,20 @@ internal sealed class DesktopUpdates
                     return;
                 }
             }
+            SetStatus("downloading");
+            IProgress<long> progress = new Progress<long>(value =>
+            {
+                if (_check != check || _status != "downloading" || value <= _received) return;
+                _received = value;
+                Changed?.Invoke();
+            });
             temp = Path.Combine(_cache, Guid.NewGuid().ToString("N") + ".partial");
             await using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None,
                 128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
-                await feed.DownloadAsync(release, file, check.Token);
+                await feed.DownloadAsync(release, file, check.Token, progress.Report);
             check.Token.ThrowIfCancellationRequested();
+            _received = release.Size;
+            SetStatus("verifying");
             if (!Version.TryParse(FileVersionInfo.GetVersionInfo(temp).FileVersion, out var embedded) || embedded != release.Version)
                 throw new InvalidDataException();
             File.Move(temp, Setup, true);
@@ -128,7 +161,7 @@ internal sealed class DesktopUpdates
             SetStatus("ready");
         }
         catch (Exception) when (_check != check) { }
-        catch (Exception) { SetStatus(_ready is null ? "failed" : "ready"); }
+        catch (Exception) { SetStatus(_ready is not null ? "ready" : _status == "checking" ? "failed" : "download-failed"); }
         finally
         {
             if (temp is not null) try { File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { }

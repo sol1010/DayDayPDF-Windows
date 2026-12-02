@@ -37,7 +37,7 @@ internal sealed class GitHubReleaseFeed(HttpClient http)
         return new(version, url, size, digest[7..]);
     }
 
-    internal async Task DownloadAsync(WindowsRelease release, Stream output, CancellationToken token)
+    internal async Task DownloadAsync(WindowsRelease release, Stream output, CancellationToken token, Action<long>? received = null)
     {
         var uri = release.Installer;
         for (int i = 0; i < 5; i++)
@@ -57,6 +57,7 @@ internal sealed class GitHubReleaseFeed(HttpClient http)
             using var source = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
             byte[] buffer = new byte[128 * 1024];
             long total = 0;
+            var interval = System.Diagnostics.Stopwatch.StartNew();
             int count;
             while ((count = await source.ReadAsync(buffer, token).ConfigureAwait(false)) > 0)
             {
@@ -64,6 +65,11 @@ internal sealed class GitHubReleaseFeed(HttpClient http)
                 if (total > release.Size) throw new InvalidDataException();
                 hash.AppendData(buffer, 0, count);
                 await output.WriteAsync(buffer.AsMemory(0, count), token).ConfigureAwait(false);
+                if (total == release.Size || interval.ElapsedMilliseconds >= 250)
+                {
+                    received?.Invoke(total);
+                    interval.Restart();
+                }
             }
             if (total != release.Size || !Convert.ToHexString(hash.GetHashAndReset()).Equals(release.Digest, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException();

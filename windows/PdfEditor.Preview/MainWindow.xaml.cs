@@ -548,6 +548,7 @@ public partial class MainWindow : Window
             {
                 if (GetInt32(root, "apiVersion") != HostApiVersion) return;
                 session.ViewReady = true;
+                if (((App)Application.Current).Updates is { } startupUpdates) SendHostCommand(session, startupUpdates.Snapshot);
                 SetSessionMemoryTarget(session, IsActive && session == _activeSession);
                 if (session.PendingOpenPath is null) _ = RefreshSaveTargetAsync(session);
                 await PushAccessPolicyAsync(session);

@@ -69,7 +69,9 @@
               </label>
               <button id="setUpdateCheck" type="button" class="btn" disabled>업데이트 확인</button>
             </div>
-            <small id="setUpdateStatus" role="status"></small>
+            <small id="setUpdateStatus" role="status" data-i18n-ignore></small>
+            <progress id="setUpdateProgress" max="100" aria-label="업데이트 다운로드" hidden></progress>
+            <small id="setUpdateInfo" data-i18n-ignore></small>
           </div>
           <div class="row themeOptions"><label style="width:60px">테마</label>
             <button type="button" class="themeOpt" data-theme="dark" aria-pressed="false"><span class="tPrev tDark"><span class="bar"></span><span class="pg"></span></span>다크</button>

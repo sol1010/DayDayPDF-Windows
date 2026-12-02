@@ -17,6 +17,15 @@ internal static class UpdateFeedChecks
         { token.ThrowIfCancellationRequested(); return Task.FromResult(reply(request)); }
     }
 
+    private sealed class SlowStream(byte[] payload) : MemoryStream(payload)
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
+        {
+            await Task.Delay(280, token);
+            return await base.ReadAsync(buffer[..Math.Min(buffer.Length, 8)], token);
+        }
+    }
+
     internal static async Task Run()
     {
         var current = new Version(26, 11, 24, 2);
@@ -27,10 +36,11 @@ internal static class UpdateFeedChecks
         string url = $"{GitHubReleaseFeed.Repository}/releases/download/{tag}/DayDayPDF.Setup.exe";
         string json = "";
         var target = new Uri("https://release-assets.githubusercontent.com/test");
+        bool slow = true;
         using var http = new HttpClient(new Replies(request => {
             if (request.RequestUri!.Host == "api.github.com") return new(HttpStatusCode.OK) { Content = new StringContent(json) };
             if (request.RequestUri.AbsoluteUri == url) return new(HttpStatusCode.Found) { Headers = { Location = target } };
-            return new(HttpStatusCode.OK) { Content = new ByteArrayContent(content) };
+            return new(HttpStatusCode.OK) { Content = slow ? new StreamContent(new SlowStream(content)) : new ByteArrayContent(content) };
         }));
         var feed = new GitHubReleaseFeed(http);
         string Metadata(bool draft = false, bool prerelease = false, string? hash = null) => JsonSerializer.Serialize(new {
@@ -39,7 +49,10 @@ internal static class UpdateFeedChecks
         json = Metadata();
         var release = await feed.LatestAsync(current, default) ?? throw new Exception("Update missing");
         using var output = new MemoryStream();
-        await feed.DownloadAsync(release, output, default);
+        var progress = new List<long>();
+        await feed.DownloadAsync(release, output, default, progress.Add);
+        if (!progress.SequenceEqual(new long[] { 8, 16, content.Length })) throw new Exception("Incorrect download progress");
+        slow = false;
         if (!output.ToArray().SequenceEqual(content) || release.Version != next) throw new Exception("Unexpected payload");
         if (await feed.LatestAsync(next, default) != null || await feed.LatestAsync(new Version(30,0,0,0), default) != null)
             throw new Exception("Downgrade offered");
@@ -135,8 +148,22 @@ internal static class UpdateFeedChecks
             await updates.Check();
             Expect("available");
             if (downloads != 0 || updates.StartManualInstaller()) throw new Exception("Check applied an update");
+            var states = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            updates.Changed += () => states.Enqueue(JsonSerializer.SerializeToElement(updates.Snapshot).GetProperty("status").GetString()!);
             await updates.Check(download: true);
             Expect("ready");
+            var snapshot = JsonSerializer.SerializeToElement(updates.Snapshot);
+            if (snapshot.GetProperty("receivedBytes").GetInt64() != bytes.Length ||
+                snapshot.GetProperty("totalBytes").GetInt64() != bytes.Length ||
+                snapshot.GetProperty("checkedAt").GetDateTimeOffset() == default ||
+                !states.Distinct().SequenceEqual(new[] { "checking", "downloading", "verifying", "ready" }))
+                throw new Exception("Incomplete update progress");
+            var cached = new DesktopUpdates(http, cache.FullName, new Version(0, 0, 0, 0), true, Launch);
+            var cachedStates = new List<string>();
+            cached.Changed += () => cachedStates.Add(JsonSerializer.SerializeToElement(cached.Snapshot).GetProperty("status").GetString()!);
+            await cached.Check(download: true);
+            if (!cachedStates.SequenceEqual(new[] { "checking", "verifying", "ready" }) || downloads != 1)
+                throw new Exception("Cached installer incorrectly reported as downloading");
             updates.Exit(normal: true);
             if (downloads != 1 || launches != 0) throw new Exception("Manual download installed on exit");
             File.WriteAllBytes(Path.Combine(cache.FullName, "DayDayPDF.Setup.exe"), [0]);

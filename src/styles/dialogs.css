@@ -44,7 +44,10 @@
   .setUpdateRow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0; }
   .setUpdateRow .glassEffectChoice { flex: 1 1 160px; margin: 0; }
   .setUpdateRow .btn { white-space: nowrap; }
-  #setUpdateStatus { display: block; margin-bottom: 12px; color: var(--dim); }
+  #setUpdateGroup { margin-bottom: 12px; }
+  #setUpdateStatus, #setUpdateInfo { display: block; color: var(--dim); }
+  #setUpdateProgress { width: 100%; height: 5px; accent-color: var(--accent); }
+  #setUpdateProgress[hidden], #stUpdate[hidden] { display: none; }
   #setUpdateGroup[hidden] { display: none; }
   .setNavBtn:hover { background: var(--panel2); color: var(--text); }
   .setNavBtn.active { background: var(--accent2); color: #fff; font-weight: 600; }

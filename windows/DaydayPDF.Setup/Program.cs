@@ -76,11 +76,13 @@ internal static class Program
                 if (!File.Exists(Marker) || !File.Exists(Executable)) return 0;
                 if (new System.Version(FileVersionInfo.GetVersionInfo(Executable).FileVersion!) >= typeof(Program).Assembly.GetName().Version!) return 0;
                 Install();
+                if (!manual) RecordAutoInstall("LastAutoInstalledVersion");
                 if (manual) Process.Start(new ProcessStartInfo(Executable) { UseShellExecute = false })?.Dispose();
                 return 0;
             }
             catch (Exception error)
             {
+                if (!manual) RecordAutoInstall("LastAutoFailedVersion");
                 File.WriteAllText(Path.Combine(Path.GetTempPath(), "DaydayPDF-setup-error.txt"), error.Message);
                 if (manual) MessageBox.Show("업데이트를 완료하지 못했습니다.\n" + error.Message, Product, MessageBoxButton.OK, MessageBoxImage.Warning);
                 return 1;
@@ -189,6 +191,12 @@ internal static class Program
             { return "편집기를 사용 중입니다. 열린 PDF를 저장하고 DaydayPDF를 종료해 주세요."; }
         }
         return null;
+    }
+
+    private static void RecordAutoInstall(string value)
+    {
+        try { Registry.SetValue(@"HKEY_CURRENT_USER\Software\DaydayPDF\Updates", value, typeof(Program).Assembly.GetName().Version!.ToString()); }
+        catch (UnauthorizedAccessException) { } catch (System.Security.SecurityException) { } catch (IOException) { }
     }
 
     private static void Install(Action<string>? report = null, CancellationToken cancel = default)
