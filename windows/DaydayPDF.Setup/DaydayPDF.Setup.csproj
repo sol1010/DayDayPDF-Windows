@@ -1,5 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <AssemblyTitle>anfyPDF 설치</AssemblyTitle>
+    <Description>anfyPDF 설치</Description>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWPF>true</UseWPF><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings>
@@ -14,11 +16,11 @@
     <Compile Include="..\Shared\PrintInbox.cs" Link="PrintInbox.cs" />
     <EmbeddedResource Include="$(ReceiverPath)" LogicalName="DaydayPDF.PrintReceiver.exe" Condition="'$(ReceiverPath)' != ''" />
     <EmbeddedResource Include="$(PayloadPath)" LogicalName="DaydayPDF.exe" Condition="'$(PayloadPath)' != ''" />
-    <EmbeddedResource Include="../artifacts/port-monitor/DaydayPDF.PortMonitor.dll" LogicalName="DaydayPDF.PortMonitor.dll" Condition="Exists('../artifacts/port-monitor/DaydayPDF.PortMonitor.dll')" />
+    <EmbeddedResource Include="../artifacts/port-monitor/anfyPDF.PortMonitor.dll" LogicalName="anfyPDF.PortMonitor.dll" Condition="Exists('../artifacts/port-monitor/anfyPDF.PortMonitor.dll')" />
     <EmbeddedResource Include="InstallPrinter.ps1" LogicalName="InstallPrinter.ps1" />
     <EmbeddedResource Include="..\PdfFile.ico" LogicalName="DaydayPDF.pdf.ico" />
   </ItemGroup>
-  <Target Name="RequirePortMonitor" BeforeTargets="PrepareForBuild" Condition="'$(PayloadPath)' != '' and !Exists('$(MSBuildProjectDirectory)/../artifacts/port-monitor/DaydayPDF.PortMonitor.dll')">
-    <Error Text="Build the DaydayPDF port monitor before packaging the Windows installer." />
+  <Target Name="RequirePortMonitor" BeforeTargets="PrepareForBuild" Condition="'$(PayloadPath)' != '' and !Exists('$(MSBuildProjectDirectory)/../artifacts/port-monitor/anfyPDF.PortMonitor.dll')">
+    <Error Text="Build the anfyPDF port monitor before packaging the Windows installer." />
   </Target>
 </Project>

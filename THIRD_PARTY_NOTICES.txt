@@ -1,7 +1,7 @@
-DayDayPDF for Windows
+anfyPDF for Windows
 =====================
 
-DayDayPDF code and its original toolbar icons are licensed under GPL-3.0-only.
+anfyPDF code and its original toolbar icons are licensed under GPL-3.0-only.
 Source: https://github.com/sol1010/DayDayPDF-Windows
 The following components retain their upstream licenses and notices.
 

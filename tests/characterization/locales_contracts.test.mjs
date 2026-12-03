@@ -44,7 +44,7 @@ test('locale translation preserves numeric versions and decimal measurements', (
     for (const value of ['26.09.10.2','26.09.10.02','1.25','95.5%','Apache-2.0']) {
       assert.equal(translateUiText(value,lang),value,`${lang}: ${value}`);
     }
-    assert.ok(translateUiText('DaydayPDF · 26.09.10.2',lang).endsWith('26.09.10.2'));
+    assert.ok(translateUiText('anfyPDF · 26.09.10.2',lang).endsWith('26.09.10.2'));
     assert.equal(translateUiText('BETA DEV 26.09.10.02',lang),'BETA DEV 26.09.10.02');
     assert.equal(translateUiText('constructor',lang),'constructor');
     assert.equal(translateUiText('toString',lang),'toString');

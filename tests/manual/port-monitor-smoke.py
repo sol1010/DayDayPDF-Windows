@@ -37,19 +37,19 @@ for level in (1, 2):
         assert enum(context, None, level, buf, len(buf), ct.byref(needed), ct.byref(count))
         header = ct.sizeof(PortInfo) if level == 2 else ct.sizeof(ptr)
         ct.memset(ct.addressof(buf) + header, 0x55, spare & ~1)
-        assert count.value == 1 and ct.cast(buf, ct.POINTER(w.LPWSTR))[0] == 'DaydayPDF Port'
+        assert count.value == 1 and ct.cast(buf, ct.POINTER(w.LPWSTR))[0] == 'anfyPDF Port'
         if level == 2:
             result = PortInfo.from_buffer(buf)
-            assert result.monitor == 'DaydayPDF Port Monitor' and result.flags == 1
-            assert result.description == 'DaydayPDF Port'
+            assert result.monitor == 'anfyPDF Port Monitor' and result.flags == 1
+            assert result.description == 'anfyPDF Port'
             pointers = (ptr * 3).from_buffer(buf)
             assert len(set(pointers)) == 3
 assert not enum(context, None, 3, None, 0, ct.byref(needed), ct.byref(count))
 port = handle()
 assert not open_port(context, 'unrelated', ct.byref(port))
-assert open_port(context, 'DaydayPDF Port', ct.byref(port))
+assert open_port(context, 'anfyPDF Port', ct.byref(port))
 assert not start(port, 'unrelated', 1, 1, None)
-assert not start(port, 'DaydayPDF', 0, 1, None)
+assert not start(port, 'anfyPDF', 0, 1, None)
 size = w.DWORD(42)
 assert not write(port, None, 0, ct.byref(size)) and size.value == 0
 assert close(port)

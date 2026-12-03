@@ -43,7 +43,7 @@ internal static class PdfPrintSaveDialog
             dialog.SetFileTypes(1, new[] { new Filter { Name = "PDF 문서", Pattern = "*.pdf" } });
             dialog.SetDefaultExtension("pdf"); dialog.SetFileName(name);
             dialog.SetTitle("PDF로 인쇄 — 저장"); dialog.SetOkButtonLabel("저장");
-            ((IFileDialogCustomize)instance).AddCheckButton(OpenControl, "저장 후 DaydayPDF로 열기", true);
+            ((IFileDialogCustomize)instance).AddCheckButton(OpenControl, "저장 후 anfyPDF로 열기", true);
             return instance;
         }
         catch { Marshal.FinalReleaseComObject(instance); throw; }

@@ -25,7 +25,9 @@ try {
         Invoke-Checked dotnet (@('publish','DaydayPDF.Setup/DaydayPDF.Setup.csproj') + $common + @("-p:PayloadPath=$payload","-p:ReceiverPath=$receiverExe",'--output',$setup))
         Copy-Item -LiteralPath $payload -Destination (Join-Path $out 'DayDayPDF.exe') -Force
         Copy-Item -LiteralPath (Join-Path $setup 'DaydayPDF.Setup.exe') -Destination (Join-Path $out 'DayDayPDF.Setup.exe') -Force
-        $hashes = foreach ($name in @('DayDayPDF.Setup.exe','DayDayPDF.exe')) {
+        Copy-Item -LiteralPath $payload -Destination (Join-Path $out 'anfyPDF.exe') -Force
+        Copy-Item -LiteralPath (Join-Path $setup 'DaydayPDF.Setup.exe') -Destination (Join-Path $out 'anfyPDF.Setup.exe') -Force
+        $hashes = foreach ($name in @('anfyPDF.Setup.exe','anfyPDF.exe','DayDayPDF.Setup.exe','DayDayPDF.exe')) {
             $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $out $name)).Hash.ToLowerInvariant()
             "$hash  $name"
         }

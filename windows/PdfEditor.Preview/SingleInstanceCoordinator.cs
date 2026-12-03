@@ -150,7 +150,7 @@ public sealed class SingleInstanceCoordinator : IDisposable
             }
         }
 
-        throw new InvalidOperationException("실행 중인 PDF 편집기 Preview에 파일을 전달하지 못했습니다.", lastError);
+        throw new InvalidOperationException("실행 중인 anfyPDF에 파일을 전달하지 못했습니다.", lastError);
     }
 
     public void Dispose()

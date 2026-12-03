@@ -13,10 +13,11 @@ namespace DaydayPDF.Setup;
 
 internal static class Program
 {
-    private const string Product = "DaydayPDF";
+    private const string Product = "anfyPDF";
+    private const string InstallFolder = "DaydayPDF";
     private const string UninstallKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\DaydayPDF";
     private const string ProgId = "DaydayPDF.Document";
-    private static readonly string InstallRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", Product);
+    private static readonly string InstallRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", InstallFolder);
     private static readonly string Executable = Path.Combine(InstallRoot, "DaydayPDF.exe");
     private static readonly string SetupPath = Path.Combine(InstallRoot, "DaydayPDF.Setup.exe");
     private static readonly string ReceiverPath = Path.Combine(InstallRoot, "DaydayPDF.PrintReceiver.exe");
@@ -42,7 +43,7 @@ internal static class Program
                 {
                     using var setupLock = AcquireSetupLock();
                     RequireOwnedDirectory();
-                    if (!File.Exists(Marker)) throw new IOException("DaydayPDF 설치 정보를 찾을 수 없습니다.");
+                    if (!File.Exists(Marker)) throw new IOException("anfyPDF 설치 정보를 찾을 수 없습니다.");
                     NativePortMonitor.Ensure(false);
                     RunPrinterScript(false);
                 }
@@ -100,8 +101,8 @@ internal static class Program
         var panel = new StackPanel { Margin = new Thickness(28) };
         panel.Children.Add(new TextBlock { Text = Product + " · " + Version, FontSize = 22, FontWeight = FontWeights.SemiBold });
         var status = new TextBlock { Margin = new Thickness(0, 18, 0, 18), TextWrapping = TextWrapping.Wrap,
-            Text = uninstall ? "PC 프로그램과 설치 시 추가한 DaydayPDF 프린터를 제거합니다. 저장한 PDF와 편집기 복구 데이터는 유지됩니다."
-            : "PC 편집기와 DaydayPDF 가상 프린터를 설치합니다.\n다른 프로그램에서 DaydayPDF로 출력하면 저장 창 없이 편집기에서 열립니다. 인쇄 수신기는 Windows 로그인 시 백그라운드에서 시작합니다.\n\n설치 위치: " + InstallRoot };
+            Text = uninstall ? "PC 프로그램과 설치 시 추가한 anfyPDF 프린터를 제거합니다. 저장한 PDF와 편집기 복구 데이터는 유지됩니다."
+            : "PC 편집기와 anfyPDF 가상 프린터를 설치합니다.\n다른 프로그램에서 anfyPDF로 출력하면 저장 창 없이 편집기에서 열립니다. 인쇄 수신기는 Windows 로그인 시 백그라운드에서 시작합니다.\n\n설치 위치: " + InstallRoot };
         panel.Children.Add(status);
         var button = new Button { Content = uninstall ? "제거" : "설치 및 업데이트", Height = 38 };
         bool completed = false, working = false;
@@ -117,7 +118,7 @@ internal static class Program
             try {
                 await Task.Run(() => { if (uninstall) Uninstall(); else Install(text => window.Dispatcher.Invoke(() => { status.Text = text; }), cancel.Token); });
                 status.Text = uninstall ? "제거했습니다. 이 창을 닫으면 설치 프로그램 파일도 삭제됩니다."
-                    : "설치했습니다. 시작 메뉴에서 DaydayPDF를 실행할 수 있습니다.";
+                    : "설치했습니다. 시작 메뉴에서 anfyPDF를 실행할 수 있습니다.";
                 button.Content = "닫기"; button.IsEnabled = true;
                 completed = true;
             } catch (OperationCanceledException) when (cancel.IsCancellationRequested) {
@@ -142,7 +143,7 @@ internal static class Program
 
     private static void RequireOwnedDirectory()
     {
-        string expected = Path.GetFullPath(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", Product));
+        string expected = Path.GetFullPath(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", InstallFolder));
         if (!Path.GetFullPath(InstallRoot).Equals(expected, StringComparison.OrdinalIgnoreCase)) throw new IOException("설치 경로가 올바르지 않습니다.");
         if (Directory.Exists(InstallRoot) && new DirectoryInfo(InstallRoot).Attributes.HasFlag(FileAttributes.ReparsePoint)) throw new IOException("연결된 폴더에는 설치할 수 없습니다.");
         if (Directory.Exists(InstallRoot) && Directory.EnumerateFileSystemEntries(InstallRoot).Any() &&
@@ -174,7 +175,7 @@ internal static class Program
             using var queues = server.GetPrintQueues();
             foreach (var queue in queues)
             {
-                if (!queue.Name.Equals(Product, StringComparison.OrdinalIgnoreCase) && !IsLegacyQueue(queue)) continue;
+                if (!queue.Name.Equals(Product, StringComparison.OrdinalIgnoreCase) && !(queue.Name.Equals(InstallFolder, StringComparison.OrdinalIgnoreCase) && PrintInbox.IsDaydayPrinter(queue.Name, queue.QueueDriver.Name, queue.QueuePort.Name, queue.Comment)) && !IsLegacyQueue(queue)) continue;
                 using var jobs = queue.GetPrintJobInfoCollection();
                 foreach (var job in jobs)
                 {
@@ -188,7 +189,7 @@ internal static class Program
         {
             try { using var file = File.Open(Executable, FileMode.Open, FileAccess.ReadWrite, FileShare.None); }
             catch (IOException error) when ((error.HResult & 0xffff) is 32 or 33)
-            { return "편집기를 사용 중입니다. 열린 PDF를 저장하고 DaydayPDF를 종료해 주세요."; }
+            { return "편집기를 사용 중입니다. 열린 PDF를 저장하고 anfyPDF를 종료해 주세요."; }
         }
         return null;
     }
@@ -249,11 +250,11 @@ internal static class Program
             if (hadPdfIcon) File.Copy(PdfIconPath, iconBackup, true);
             using (var destination = File.Create(PdfIconPath)) pdfIcon.CopyTo(destination);
             StartReceiver();
-            if (!configured) RunPrinterScript(false);
             string self = Environment.ProcessPath ?? throw new IOException("설치 프로그램 경로를 찾지 못했습니다.");
             if (!self.Equals(SetupPath, StringComparison.OrdinalIgnoreCase)) File.Copy(self, SetupPath, true);
             RegisterApplication();
             CreateShortcut();
+            if (!configured) RunPrinterScript(false);
             File.Delete(backup);
             File.Delete(receiverBackup);
             File.Delete(iconBackup);
@@ -290,12 +291,18 @@ internal static class Program
         using (var key = Registry.CurrentUser.CreateSubKey(@"SOFTWARE\DaydayPDF\Capabilities"))
         { key.SetValue("ApplicationName", Product); key.SetValue("ApplicationDescription", "PDF 편집 및 변환"); }
         using (var key = Registry.CurrentUser.CreateSubKey(@"SOFTWARE\DaydayPDF\Capabilities\FileAssociations")) key.SetValue(".pdf", ProgId);
-        using (var key = Registry.CurrentUser.CreateSubKey(@"SOFTWARE\RegisteredApplications")) key.SetValue(Product, @"SOFTWARE\DaydayPDF\Capabilities");
-        using (var key = Registry.CurrentUser.CreateSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Run")) key.SetValue("DaydayPDF Print Receiver", $"\"{ReceiverPath}\"");
+        using (var key = Registry.CurrentUser.CreateSubKey(@"SOFTWARE\RegisteredApplications")) {
+            key.SetValue(Product, @"SOFTWARE\DaydayPDF\Capabilities");
+            if (Equals(key.GetValue(InstallFolder), @"SOFTWARE\DaydayPDF\Capabilities")) key.DeleteValue(InstallFolder, false);
+        }
+        using (var key = Registry.CurrentUser.CreateSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Run")) {
+            key.SetValue(Product + " Print Receiver", $"\"{ReceiverPath}\"");
+            if (Equals(key.GetValue("DaydayPDF Print Receiver"), $"\"{ReceiverPath}\"")) key.DeleteValue("DaydayPDF Print Receiver", false);
+        }
         SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);
     }
 
-    private static string ShortcutPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "DaydayPDF.lnk");
+    private static string ShortcutPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), Product + ".lnk");
     private static void CreateShortcut()
     {
         Type shellType = Type.GetTypeFromProgID("WScript.Shell") ?? throw new IOException("시작 메뉴 바로가기를 만들 수 없습니다.");
@@ -304,6 +311,13 @@ internal static class Program
             dynamic shortcut = shell.CreateShortcut(ShortcutPath);
             try { shortcut.TargetPath = Executable; shortcut.WorkingDirectory = InstallRoot; shortcut.IconLocation = Executable + ",0"; shortcut.Save(); }
             finally { Marshal.FinalReleaseComObject(shortcut); }
+            string previous = Path.Combine(Path.GetDirectoryName(ShortcutPath)!, InstallFolder + ".lnk");
+            if (File.Exists(previous))
+            {
+                dynamic old = shell.CreateShortcut(previous);
+                try { if (string.Equals((string)old.TargetPath, Executable, StringComparison.OrdinalIgnoreCase)) File.Delete(previous); }
+                finally { Marshal.FinalReleaseComObject(old); }
+            }
         } finally { Marshal.FinalReleaseComObject(shell); }
     }
 
@@ -311,7 +325,7 @@ internal static class Program
     {
         using var lockFile = AcquireSetupLock();
         RequireOwnedDirectory();
-        if (!File.Exists(Marker)) throw new IOException("DaydayPDF 설치 정보를 찾지 못했습니다.");
+        if (!File.Exists(Marker)) throw new IOException("anfyPDF 설치 정보를 찾지 못했습니다.");
         if (File.Exists(Executable)) using (File.Open(Executable, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
         RunPrinterScript(true);
         NativePortMonitor.Ensure(true);
@@ -325,7 +339,7 @@ internal static class Program
         using (var key = Registry.CurrentUser.OpenSubKey(@"SOFTWARE\Classes\.pdf\OpenWithProgids", true)) key?.DeleteValue(ProgId, false);
         using (var key = Registry.CurrentUser.OpenSubKey(@"SOFTWARE\RegisteredApplications", true)) key?.DeleteValue(Product, false);
         using (var key = Registry.CurrentUser.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", true))
-            if (Equals(key?.GetValue("DaydayPDF Print Receiver"), $"\"{ReceiverPath}\"")) key?.DeleteValue("DaydayPDF Print Receiver", false);
+            if (Equals(key?.GetValue(Product + " Print Receiver"), $"\"{ReceiverPath}\"")) key?.DeleteValue(Product + " Print Receiver", false);
         if (string.Equals(Environment.ProcessPath, SetupPath, StringComparison.OrdinalIgnoreCase))
         { ScheduleUninstallerCleanup(); }
         else { File.Delete(SetupPath); File.Delete(Marker); if (!Directory.EnumerateFileSystemEntries(InstallRoot).Any()) Directory.Delete(InstallRoot); }
@@ -351,7 +365,7 @@ internal static class Program
     private static bool RunPrinterScript(bool uninstall, bool checkOnly = false)
     {
         using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("InstallPrinter.ps1")!;
-        string script = new StreamReader(stream).ReadToEnd();
+        string script = new StreamReader(stream).ReadToEnd().Replace("\r\n", "\n");
         script = script.Replace("param([switch]$Uninstall, [string]$PipePort, [string]$EmfPort, [switch]$CheckConfiguration)",
             "$CheckConfiguration = " + (checkOnly ? "$true" : "$false") + "; $Uninstall = " + (uninstall ? "$true" : "$false") + "; $PipePort = '" + PrintInbox.PortName.Replace("'", "''") + "'; $EmfPort = '" + PrintInbox.EmfPortName.Replace("'", "''") + "'");
         var start = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe")) {

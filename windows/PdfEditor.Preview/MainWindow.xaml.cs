@@ -75,7 +75,7 @@ public partial class MainWindow : Window
     private static readonly string PreviewVersion =
         typeof(MainWindow).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()
             ?.InformationalVersion ?? "DEV";
-    private static readonly string ProductTitle = $"PDF 편집기 Preview — BETA {PreviewVersion}";
+    private static readonly string ProductTitle = $"anfyPDF {PreviewVersion}";
 #if PDF_EDITOR_PREVIEW
     private const bool PreviewAccessBypass = true;
 #else

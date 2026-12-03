@@ -25,7 +25,7 @@ internal static class SpoolDocument
 
     private static (bool Rendering, string? Name) InspectJobs()
     {
-        if (!OpenPrinter("DaydayPDF", out var printer, IntPtr.Zero)) return default;
+        if (!OpenPrinter(DaydayPDF.Printing.PrintInbox.PrinterName, out var printer, IntPtr.Zero)) return default;
         IntPtr data = IntPtr.Zero;
         try
         {

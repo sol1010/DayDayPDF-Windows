@@ -149,7 +149,7 @@ export async function createPdfFromDocument(model, { title = 'Document', fontByt
     await new Promise(resolve => setTimeout(resolve, 0));
   }
   pdf.setTitle(title);
-  pdf.setCreator('DaydayPDF');
+  pdf.setCreator('anfyPDF');
   const bytes = await pdf.save();
   return { bytes, pageCount: pdf.getPageCount(), warnings: [...warnings] };
 }

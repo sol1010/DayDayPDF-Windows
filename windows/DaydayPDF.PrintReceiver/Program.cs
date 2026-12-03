@@ -138,7 +138,7 @@ internal static class Program
     private static void LaunchEditor(string path)
     {
         string executable = Path.Combine(Path.GetDirectoryName(Environment.ProcessPath)!, "DaydayPDF.exe");
-        if (!File.Exists(executable)) throw new FileNotFoundException("DaydayPDF 실행 파일을 찾을 수 없습니다.");
+        if (!File.Exists(executable)) throw new FileNotFoundException("anfyPDF 실행 파일을 찾을 수 없습니다.");
         var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true };
         start.ArgumentList.Add("--open"); start.ArgumentList.Add(path);
         Process.Start(start)?.Dispose();

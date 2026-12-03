@@ -131,7 +131,7 @@ export function createImageHwp(pages) {
     view.setUint32(32, 0x05000302, true);  
     view.setUint32(36, 1, true);  
   });
-  const streams = { FileHeader: fileHeader, DocInfo: deflateSync(docInfo(pages)), PrvText: utf16('DaydayPDF - PDF pages as images') };
+  const streams = { FileHeader: fileHeader, DocInfo: deflateSync(docInfo(pages)), PrvText: utf16('anfyPDF - PDF pages as images') };
   pages.forEach((page, index) => {
     streams[`BodyText/Section${index}`] = deflateSync(section(page, index));
     const id = (index + 1).toString(16).toUpperCase().padStart(4, '0');

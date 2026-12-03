@@ -5,6 +5,7 @@ namespace DaydayPDF.Printing;
 
 public static class PrintInbox
 {
+    public const string PrinterName = "anfyPDF";
     public static string UserKey => WindowsIdentity.GetCurrent().User!.Value;
     public static string EditorPipeName => "DaydayPDF.Editor.v2.Commands." + UserKey;
     public static string PipeName => "DaydayPDF.Print." + UserKey;
@@ -14,15 +15,15 @@ public static class PrintInbox
     public static string Root => Path.Combine(Path.GetTempPath(), "DaydayPDF", "PrintedDocuments");
     public static string LegacyRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DaydayPDF", "PrintedDocuments");
     public static bool IsDaydayPrinter(string name, string? driver, string? port, string? comment) =>
-        name.Equals("DaydayPDF", StringComparison.OrdinalIgnoreCase) &&
-        ((driver == "MS Publisher Imagesetter" && (port == "DaydayPDF Port" || port == EmfPortName) && HasQueueMarker()) ||
+        (name.Equals(PrinterName, StringComparison.OrdinalIgnoreCase) || name.Equals("DaydayPDF", StringComparison.OrdinalIgnoreCase)) &&
+        ((driver == "MS Publisher Imagesetter" && (port == "anfyPDF Port" || port == "DaydayPDF Port" || port == EmfPortName) && HasQueueMarker(name)) ||
          (driver == "MS Publisher Color Printer" && port == "NUL:" &&
-          (comment == "DaydayPDF installed printer - unified EMF" || HasQueueMarker())) ||
+          (comment == "DaydayPDF installed printer - unified EMF" || HasQueueMarker(name))) ||
          (driver == "Microsoft Print To PDF" && comment == "DaydayPDF installed printer - Microsoft Print To PDF"));
 
-    private static bool HasQueueMarker()
+    private static bool HasQueueMarker(string name)
     {
-        const string key = @"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Print\Printers\DaydayPDF\PrinterDriverData";
+        string key = $@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Print\Printers\{name}\PrinterDriverData";
         try { return Equals(Microsoft.Win32.Registry.GetValue(key, "DaydayPDF.QueueOwner", null), 1); }
         catch (UnauthorizedAccessException) { return false; }
         catch (System.Security.SecurityException) { return false; }

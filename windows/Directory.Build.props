@@ -1,8 +1,10 @@
 <Project>
   <PropertyGroup>
-    <PreviewPackageVersion>26.12.03.3</PreviewPackageVersion>
-    <PreviewDisplayVersion>26.12.03.3</PreviewDisplayVersion>
+    <PreviewPackageVersion>26.12.03.4</PreviewPackageVersion>
+    <PreviewDisplayVersion>26.12.03.4</PreviewDisplayVersion>
     <PreviewChannel>PC</PreviewChannel>
+    <Product>anfyPDF</Product>
+    <Company>anfyPDF</Company>
     <Deterministic>true</Deterministic>
     <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
     <DebugSymbols Condition="'$(Configuration)' == 'Release'">false</DebugSymbols>

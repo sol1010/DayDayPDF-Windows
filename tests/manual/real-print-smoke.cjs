@@ -35,7 +35,7 @@ const server = http.createServer((req, res) => {
     const page = await browser.newPage({ viewport: { width: 1440, height: 950 } });
     page.setDefaultTimeout(300000);
     const errors = [], results = [], diagnostics = [];
-    page.on('console', message => { const text = message.text(); if (text.startsWith('[DaydayPDF print] ')) diagnostics.push(JSON.parse(text.slice('[DaydayPDF print] '.length))); });
+    page.on('console', message => { const text = message.text(); if (text.startsWith('[anfyPDF print] ')) diagnostics.push(JSON.parse(text.slice('[anfyPDF print] '.length))); });
     await page.exposeFunction('readPrintResources', () => monitor?.memory || { availablePhysicalBytes: require('node:os').freemem(), availableCommitBytes: require('node:os').freemem(), memoryLoadPercent: 50 });
     page.on('pageerror', error => errors.push(error.message));
     await page.exposeFunction('capturePrint', async (encoded, options) => {

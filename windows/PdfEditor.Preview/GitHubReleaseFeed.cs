@@ -27,8 +27,8 @@ internal sealed class GitHubReleaseFeed(HttpClient http)
         if (tag is null || !tag.StartsWith('v') || !Version.TryParse(tag[1..], out var version) ||
             version.Revision < 0 || tag != "v" + version) throw new InvalidDataException();
         if (version <= installed) return null;
-        var url = new Uri($"{Repository}/releases/download/{tag}/DayDayPDF.Setup.exe");
-        var asset = root.GetProperty("assets").EnumerateArray().Single(a => a.GetProperty("name").GetString() == "DayDayPDF.Setup.exe");
+        var url = new Uri($"{Repository}/releases/download/{tag}/anfyPDF.Setup.exe");
+        var asset = root.GetProperty("assets").EnumerateArray().Single(a => a.GetProperty("name").GetString() == "anfyPDF.Setup.exe");
         long size = asset.GetProperty("size").GetInt64();
         string digest = asset.GetProperty("digest").GetString() ?? "";
         if (asset.GetProperty("state").GetString() != "uploaded" || asset.GetProperty("browser_download_url").GetString() != url.AbsoluteUri ||

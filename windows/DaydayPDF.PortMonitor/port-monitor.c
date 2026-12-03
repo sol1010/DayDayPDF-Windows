@@ -5,9 +5,9 @@
 #include <winsplp.h>
 #include <string.h>
 
-static WCHAR portName[] = L"DaydayPDF Port";
-static WCHAR monitorName[] = L"DaydayPDF Port Monitor";
-static WCHAR queueName[] = L"DaydayPDF";
+static WCHAR portName[] = L"anfyPDF Port";
+static WCHAR monitorName[] = L"anfyPDF Port Monitor";
+static WCHAR queueName[] = L"anfyPDF";
 
 typedef struct {
     HANDLE printer;

@@ -1922,10 +1922,10 @@ export const EXTRA_TRANSLATIONS = {
     "Phóng to (Ctrl + con lăn)",
     "放大（Ctrl+滚轮）"
   ],
-  "DaydayPDF home": [
-    "DaydayPDFホーム",
-    "Trang chủ DaydayPDF",
-    "DaydayPDF 首页"
+  "anfyPDF home": [
+    "anfyPDFホーム",
+    "Trang chủ anfyPDF",
+    "anfyPDF 首页"
   ],
   "Close warning": [
     "注意を閉じる",
@@ -3189,10 +3189,10 @@ export const EXTRA_TRANSLATIONS = {
     "Chọn một PDF cần đổi kích thước hoặc kéo vào đây",
     "选择一个要调整大小的 PDF，或拖到这里"
   ],
-  "If DaydayPDF helped, please share it with others": [
-    "DaydayPDFが役に立ったら、ぜひ共有してください",
-    "Nếu DaydayPDF hữu ích, hãy chia sẻ với mọi người",
-    "如果 DaydayPDF 对您有帮助，欢迎分享给他人"
+  "If anfyPDF helped, please share it with others": [
+    "anfyPDFが役に立ったら、ぜひ共有してください",
+    "Nếu anfyPDF hữu ích, hãy chia sẻ với mọi người",
+    "如果 anfyPDF 对您有帮助，欢迎分享给他人"
   ],
   "Dropping multiple files opens each one in a separate tab": [
     "複数のファイルをドロップすると、それぞれ別のタブで開きます",

@@ -591,7 +591,7 @@ export async function createSearchablePdf(sourceBytes, pages, { report = () => {
     if (!editable) page.node.set(OCR_LAYER, layer);
     report((index + 1) / ocrPages.length, `${pageResult.index + 1}페이지 검색 텍스트 적용 중`);
   }
-  document.setProducer('DaydayPDF OCR 2');
+  document.setProducer('anfyPDF OCR 2');
   return new Uint8Array(await document.save({ useObjectStreams: true }));
 }
 

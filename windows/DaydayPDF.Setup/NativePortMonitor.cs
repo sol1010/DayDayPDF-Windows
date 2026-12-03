@@ -10,8 +10,8 @@ namespace DaydayPDF.Setup;
 
 internal static class NativePortMonitor
 {
-    private const string Name = "DaydayPDF Port Monitor";
-    private const string Library = "DaydayPDF.PortMonitor.dll";
+    private const string Name = "anfyPDF Port Monitor";
+    private const string Library = "anfyPDF.PortMonitor.dll";
     internal const string Register = "--register-dayday-port";
     internal const string Remove = "--unregister-dayday-port";
 
@@ -94,7 +94,7 @@ internal static class NativePortMonitor
             if (!registered) return;
             using (var server = new System.Printing.LocalPrintServer())
             using (var queues = server.GetPrintQueues())
-                if (queues.Any(q => string.Equals(q.QueuePort?.Name, "DaydayPDF Port", StringComparison.OrdinalIgnoreCase))) return;
+                if (queues.Any(q => string.Equals(q.QueuePort?.Name, "anfyPDF Port", StringComparison.OrdinalIgnoreCase))) return;
             if (!Matches()) throw new IOException("설치한 포트 모니터 파일과 일치하지 않습니다.");
             if (!DeleteMonitor(null, "Windows x64", Name)) throw new Win32Exception();
             File.Delete(path);

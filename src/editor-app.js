@@ -7790,7 +7790,7 @@ $('prOk').onclick = async () => {
               fitWithin: rasterSheet, autoRotateFit: orient === 'auto', name, monochrome: monochromePdf, onProgress, signal: signal,
             });
             bytes = result.bytes;
-            console.info('[DaydayPDF print]', JSON.stringify(result.stats));
+            console.info('[anfyPDF print]', JSON.stringify(result.stats));
           } else {
             ({ bytes } = await rasterOutput.buildPdf(pages, {
               scale: 300 / 72, type: 'image/jpeg', quality: .9, fitWithin: rasterSheet, autoRotateFit: orient === 'auto', signal: signal, name,

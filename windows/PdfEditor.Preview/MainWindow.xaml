@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:PdfEditor.Preview"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
-        Title="PDF 편집기 Preview"
+        Title="anfyPDF"
         Icon="pack://application:,,,/Assets/App.ico"
         Width="1280"
         Height="820"

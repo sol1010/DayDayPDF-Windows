@@ -104,7 +104,7 @@ internal static class Program
                 }
                 using var buffer = environment.CreateSharedBuffer((ulong)bytes.Length);
                 using (var stream = buffer.OpenStream()) await stream.WriteAsync(bytes);
-                using var options = JsonDocument.Parse(JsonSerializer.Serialize(new { printer = pdfAndTabs ? "DaydayPDF" : args[0], copies = 1, color = "color", duplex = "single", orientation = "portrait", paper = "a4" }));
+                using var options = JsonDocument.Parse(JsonSerializer.Serialize(new { printer = pdfAndTabs ? "anfyPDF" : args[0], copies = 1, color = "color", duplex = "single", orientation = "portrait", paper = "a4" }));
                 if (pdfAndTabs)
                 {
                     Directory.CreateDirectory(args[2]);

@@ -119,7 +119,7 @@ export function createPrintDialogController({
       const savedPrinter = preferences.printer;
       const chosen = savedPrinter
         ? printers.find(item => item.name.toLowerCase() === savedPrinter.toLowerCase())
-          || (/^DaydayPDF \([a-z0-9]+ 고속\)$/i.test(savedPrinter) ? printers.find(item => item.name === 'DaydayPDF') : undefined)
+          || (/^DaydayPDF(?: \([a-z0-9]+ 고속\))?$/i.test(savedPrinter) ? printers.find(item => item.name === 'anfyPDF') : undefined)
         : printers.find(item => item.isDefault) || printers[0];
       $('prPrinter').replaceChildren(...printers.map(printer => {
         const option = target.ownerDocument.createElement('option');

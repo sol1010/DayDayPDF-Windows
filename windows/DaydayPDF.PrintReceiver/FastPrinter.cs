@@ -10,7 +10,7 @@ namespace DaydayPDF.PrintReceiver;
 
 internal static class FastPrinter
 {
-    private const string Queue = "DaydayPDF";
+    private const string Queue = PrintInbox.PrinterName;
     private const uint Spooling = 8, Printing = 16, Removing = 4 | 256, Printed = 128, Complete = 4096;
     [StructLayout(LayoutKind.Sequential)]
     private struct Defaults { public IntPtr Type, Mode; public uint Access; }
@@ -414,7 +414,7 @@ internal static class FastPrinter
                         failed[job.Key] = next;
                         if (next.Attempts <= 3) log(new IOException($"인쇄 작업 {job.Id} · {e.GetType().Name}: {e.Message}", e));
                         if (next.Attempts == 3 && previous?.Notified != true)
-                            _ = Task.Run(() => MessageBox(IntPtr.Zero, $"인쇄 작업 {job.Id}을 처리하지 못했습니다. 대기열에 보관하고 자동으로 다시 시도합니다.\n\n{e.Message}", "DaydayPDF 인쇄", 0x30));
+                            _ = Task.Run(() => MessageBox(IntPtr.Zero, $"인쇄 작업 {job.Id}을 처리하지 못했습니다. 대기열에 보관하고 자동으로 다시 시도합니다.\n\n{e.Message}", "anfyPDF 인쇄", 0x30));
                     }
                     finally { ReceiverProgress.At(ReceiverStage.Queue); }
                 }

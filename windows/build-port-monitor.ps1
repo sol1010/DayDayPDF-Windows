@@ -11,5 +11,5 @@ if (!$Zig -or !(Test-Path -LiteralPath $Zig -PathType Leaf)) { throw 'Set DAYDAY
 $src = Join-Path $PSScriptRoot 'DaydayPDF.PortMonitor'
 $out = Join-Path $PSScriptRoot 'artifacts/port-monitor'
 [IO.Directory]::CreateDirectory($out) | Out-Null
-& $Zig cc -target x86_64-windows-gnu -std=c11 -O2 -Wall -Wextra -Werror -shared (Join-Path $src 'port-monitor.c') (Join-Path $src 'port-monitor.def') -lwinspool -o (Join-Path $out 'DaydayPDF.PortMonitor.dll')
+& $Zig cc -target x86_64-windows-gnu -std=c11 -O2 -Wall -Wextra -Werror -shared (Join-Path $src 'port-monitor.c') (Join-Path $src 'port-monitor.def') -lwinspool -o (Join-Path $out 'anfyPDF.PortMonitor.dll')
 if ($LASTEXITCODE -ne 0) { throw "Port monitor compiler failed ($LASTEXITCODE)" }

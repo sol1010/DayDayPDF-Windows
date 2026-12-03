@@ -33,7 +33,7 @@ internal static class UpdateFeedChecks
         var tag = "v" + next;
         byte[] content = Encoding.UTF8.GetBytes("DayDayPDF update test");
         string digest = Convert.ToHexString(SHA256.HashData(content)).ToLowerInvariant();
-        string url = $"{GitHubReleaseFeed.Repository}/releases/download/{tag}/DayDayPDF.Setup.exe";
+        string url = $"{GitHubReleaseFeed.Repository}/releases/download/{tag}/anfyPDF.Setup.exe";
         string json = "";
         var target = new Uri("https://release-assets.githubusercontent.com/test");
         bool slow = true;
@@ -44,7 +44,7 @@ internal static class UpdateFeedChecks
         }));
         var feed = new GitHubReleaseFeed(http);
         string Metadata(bool draft = false, bool prerelease = false, string? hash = null) => JsonSerializer.Serialize(new {
-            tag_name = tag, draft, prerelease, assets = new[] { new { name = "DayDayPDF.Setup.exe", state = "uploaded",
+            tag_name = tag, draft, prerelease, assets = new[] { new { name = "anfyPDF.Setup.exe", state = "uploaded",
                 size = content.Length, browser_download_url = url, digest = "sha256:" + (hash ?? digest) } } });
         json = Metadata();
         var release = await feed.LatestAsync(current, default) ?? throw new Exception("Update missing");
@@ -105,7 +105,7 @@ internal static class UpdateFeedChecks
         byte[] bytes = await File.ReadAllBytesAsync(source);
         var version = Version.Parse(FileVersionInfo.GetVersionInfo(source).FileVersion!);
         string tag = "v" + version;
-        string url = $"{GitHubReleaseFeed.Repository}/releases/download/{tag}/DayDayPDF.Setup.exe";
+        string url = $"{GitHubReleaseFeed.Repository}/releases/download/{tag}/anfyPDF.Setup.exe";
         var digest = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
         var cache = Directory.CreateTempSubdirectory("DaydayPDF-update-test-");
         int downloads = 0, launches = 0;
@@ -121,7 +121,7 @@ internal static class UpdateFeedChecks
             return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new
             {
                 tag_name = tag, draft = false, prerelease = false,
-                assets = new[] { new { name = "DayDayPDF.Setup.exe", state = "uploaded", size = bytes.Length,
+                assets = new[] { new { name = "anfyPDF.Setup.exe", state = "uploaded", size = bytes.Length,
                     browser_download_url = url, digest = "sha256:" + digest } }
             })) };
         }));
