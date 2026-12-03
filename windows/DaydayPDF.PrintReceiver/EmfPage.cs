@@ -21,7 +21,7 @@ internal sealed class EmfPage(VectorPdf pdf, Paper paper)
     private static readonly Regex Style = new(@"^(?:[012] setlinecap\r\n[012] setlinejoin\r\n[-+.\d]+ setmiterlimit\r\n[-+.\d]+ setlinewidth\r\n\[\] 0 setdash\r\n)?[-+.\d]+ [-+.\d]+ [-+.\d]+ SC\r\n\z", RegexOptions.NonBacktracking);
     private static readonly Regex BadPath = new(@"[^0-9.+\-\smlcCP]", RegexOptions.NonBacktracking);
     private static readonly Regex BadVector = new(@"[^0-9a-zA-Z\[\]\s.+-]", RegexOptions.NonBacktracking);
-    private static readonly byte[] EndPath = Convert.FromHexString("000001010500000000000000000001000000000000000000000000000000");
+    internal static readonly byte[] EndPath = Convert.FromHexString("000001010500000000000000000001000000000000000000000000000000");
     private static readonly byte[] VectorPrologue = Convert.FromHexString("4499F443395AB2A195F5AB46DACC5EFE14951C2D1775656CC404363B9161A1D8");
     private static readonly Dictionary<int, byte[][]> States = new()
     {

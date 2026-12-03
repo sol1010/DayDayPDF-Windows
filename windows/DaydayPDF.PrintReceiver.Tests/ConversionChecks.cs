@@ -150,6 +150,49 @@ internal static class ConversionChecks
         catch (InvalidDataException) { }
         if (!ReferenceEquals(border, Prepare(border))) throw new Exception("Native border replay changed");
 
+        static byte[] Driver(int code, byte[] data)
+        {
+            var r = new byte[(16 + data.Length + 3) & ~3];
+            BitConverter.GetBytes(106).CopyTo(r, 0);
+            BitConverter.GetBytes(r.Length).CopyTo(r, 4);
+            BitConverter.GetBytes(code).CopyTo(r, 8);
+            BitConverter.GetBytes(data.Length).CopyTo(r, 12);
+            data.CopyTo(r, 16);
+            return r;
+        }
+        var saveClip = Driver(4097, [0, 0, 0, 0]);
+        var restoreClip = Driver(4097, [1, 0, 0, 0]);
+        var clipImage = new[] { saveClip, Driver(4096, []), new byte[] {59,0,0,0,8,0,0,0}, move, lines,
+            new byte[] {61,0,0,0,8,0,0,0}, new byte[] {60,0,0,0,8,0,0,0}, stroke,
+            Driver(4098, Convert.FromHexString("000001010500000000000000000001000000000000000000000000000000")),
+            Driver(4097, [2,0,1,0]), dib, restoreClip };
+        var clipped = Prepare(Page(clipImage.Append(marker).ToArray()));
+        var expectedClip = Page([33,0,0,0,8,0,0,0], clipImage[2], move, lines, clipImage[5], clipImage[6],
+            [67,0,0,0,12,0,0,0,1,0,0,0], dib, [34,0,0,0,12,0,0,0,255,255,255,255], marker);
+        if (!clipped.AsSpan().SequenceEqual(expectedClip)) throw new Exception("Bitmap clip geometry or restoration changed");
+        try { Prepare(Page(clipImage[..^1])); throw new Exception("Missing clip restore accepted"); }
+        catch (InvalidDataException) { }
+
+        const string rect = "NP 0 0 m 20 0 l 20 20 l 0 20 l CP ";
+        var pixels = new byte[64 * 64 * 3];
+        pixels[0] = 255;
+        var pattern = rect + "eoclip\r\n/readimage {currentfile exch string readhexstring pop} def\r\n12288 readimage\r\n" +
+            Convert.ToHexString(pixels) + "\r\n/datasrc exch def\r\n/languagelevel where {pop languagelevel} {1} ifelse 1 eq\r\n" +
+            "{0 0 0 SC}\r\n{/pd 20 dict def\r\npd /PaintType 1 put\r\npd /PatternType 1 put\r\npd /TilingType 1 put\r\n" +
+            "pd /BBox [0 0 64 64] put\r\npd /XStep 64 put\r\npd /YStep 64 put\r\n" +
+            "pd /PaintProc {begin 64 64 8 [1 0 0 1 0 0] datasrc false 3 colorimage end} put\r\n" +
+            "pd [0.75 0 0 0.5 0 0] makepattern\r\nsetpattern\r\n} ifelse\r\n" + rect + "eofill\r\n";
+        var patternPage = Prepare(Page(Escape("GpPBeg1\r\n" + pattern + "GSE\r\n")));
+        int bitmapOffset = 0;
+        while (bitmapOffset < patternPage.Length && BitConverter.ToInt32(patternPage, bitmapOffset) != 81)
+            bitmapOffset += BitConverter.ToInt32(patternPage, bitmapOffset + 4);
+        var bitmap = patternPage.AsSpan(bitmapOffset);
+        if (bitmap.Length < 129 || BitConverter.ToInt32(bitmap[72..]) != 6144 || BitConverter.ToInt32(bitmap[76..]) != 4096 ||
+            BitConverter.ToInt32(bitmap[120..]) != 0xFF0000 || bitmap[128] != 0x7F || bitmap[136] != 0x7F)
+            throw new Exception("Pattern matrix, palette, or repetition changed");
+        try { Prepare(Page(Escape("GpPBeg1\r\n" + pattern.Replace("datasrc false", "datasrc true") + "GSE\r\n"))); throw new Exception("Unknown pattern accepted"); }
+        catch (InvalidDataException) { }
+
         byte[] drawing = Prepare(Page(Escape("GpPBeg1\r\n0 0 0 SC 5 setlinewidth 8 setmiterlimit NP 0 0 m 10 "),
             Escape("10 l stroke 20 20 m 30 30 l stroke\r\nGSE\r\n")));
         List<int> types = [];

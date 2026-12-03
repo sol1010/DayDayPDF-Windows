@@ -3,7 +3,7 @@ using System.Globalization;
 
 namespace DaydayPDF.PrintReceiver;
 
-internal sealed class MixedEmfPage
+internal sealed partial class MixedEmfPage
 {
     private const int Fraction = 16;
     private const int MaxPage = 256 * 1024 * 1024;
@@ -65,6 +65,13 @@ internal sealed class MixedEmfPage
                     pending.SetLength(0);
                 }
             }
+            else if (IsClipEscape(record, 0))
+            {
+                Check(!pathOpen && pending.Length == 0);
+                mixed ??= new MixedEmfPage(page, at, count);
+                at = mixed.CopyClippedBitmaps(page, length, at + size, stop);
+                continue;
+            }
             else if (last is 8 or 91 && size == 32 && BitConverter.ToUInt64(record[24..]) == 0)
             {
                 // A PolyPolygon with zero polygons and zero points makes GDI reject the entire page.
@@ -81,9 +88,7 @@ internal sealed class MixedEmfPage
                 if (last is 62 or 63 or 64 or 67 or 68) pathOpen = false;
                 if (mixed != null)
                 {
-                    Check(mixed.output.Length + size <= MaxPage);
-                    mixed.output.Write(record);
-                    mixed.records++;
+                    mixed.CopyRecord(record);
                 }
             }
             at += size;
@@ -95,6 +100,64 @@ internal sealed class MixedEmfPage
         BinaryPrimitives.WriteInt32LittleEndian(result.AsSpan(52), mixed.records);
         if (usesDrawingHandle) BinaryPrimitives.WriteUInt16LittleEndian(result.AsSpan(56), (ushort)(mixed.handle + 1));
         return result;
+    }
+
+    private static bool IsClipEscape(ReadOnlySpan<byte> r, ushort action) =>
+        r.Length == 20 && BitConverter.ToInt32(r) == 106 && BitConverter.ToInt32(r[8..]) == 4097 &&
+        BitConverter.ToInt32(r[12..]) == 4 && BitConverter.ToUInt16(r[16..]) == action;
+
+    private static ReadOnlySpan<byte> Next(byte[] page, int length, ref int at)
+    {
+        Check(length - at >= 8);
+        int size = BitConverter.ToInt32(page, at + 4);
+        Check(size >= 8 && (size & 3) == 0 && size <= length - at);
+        var record = page.AsSpan(at, size);
+        at += size;
+        return record;
+    }
+
+    private void CopyRecord(ReadOnlySpan<byte> record)
+    {
+        Check(output.Length + record.Length <= MaxPage);
+        output.Write(record);
+        records++;
+    }
+
+    private int CopyClippedBitmaps(byte[] page, int length, int at, CancellationToken stop)
+    {
+        var begin = Next(page, length, ref at);
+        Check(begin.Length == 16 && BitConverter.ToInt32(begin) == 106 &&
+            BitConverter.ToInt32(begin[8..]) == 4096 && BitConverter.ToInt32(begin[12..]) == 0);
+        Record(33);
+        var path = Next(page, length, ref at);
+        Check(path.Length == 8 && BitConverter.ToInt32(path) == 59);
+        CopyRecord(path);
+        for (;;)
+        {
+            stop.ThrowIfCancellationRequested();
+            path = Next(page, length, ref at);
+            int type = BitConverter.ToInt32(path);
+            Check(type is 27 or 54 or 5 or 6 or 88 or 89 or 60 or 61);
+            CopyRecord(path);
+            if (type == 60) break;
+        }
+        var stroke = Next(page, length, ref at);
+        Check(stroke.Length == 24 && BitConverter.ToInt32(stroke) == 64);
+        var end = Next(page, length, ref at);
+        Check(end.Length == 48 && BitConverter.ToInt32(end) == 106 && BitConverter.ToInt32(end[8..]) == 4098 &&
+            BitConverter.ToInt32(end[12..]) == EmfPage.EndPath.Length && end.Slice(16, EmfPage.EndPath.Length).SequenceEqual(EmfPage.EndPath));
+        Check(IsClipEscape(Next(page, length, ref at), 2));
+        Record(67, 1);
+        for (;;)
+        {
+            stop.ThrowIfCancellationRequested();
+            var record = Next(page, length, ref at);
+            if (IsClipEscape(record, 1)) break;
+            Check(BitConverter.ToInt32(record) == 81);
+            CopyRecord(record);
+        }
+        Record(34, -1);
+        return at;
     }
 
     private void Record(int type, params ReadOnlySpan<int> values)
@@ -120,6 +183,12 @@ internal sealed class MixedEmfPage
         int scale = BitConverter.SingleToInt32Bits(1f / Fraction);
         Record(35, scale, 0, 0, scale, 0, 0);
         Record(75, 0, 5);
+        if (body.Contains("/readimage", StringComparison.Ordinal))
+        {
+            DrawPattern(body, stop);
+            Record(34, -1);
+            return;
+        }
         var args = new double[6];
         int n = 0, color = 0, cap = 0x200, join = 0x2000, width = Fraction;
         bool path = false, current = false, emptyDash = false;
