@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using PdfSharp.Drawing;
 using PdfSharp.Pdf;
 using PdfSharp.Pdf.IO;
+using Staging = receiver::DaydayPDF.PrintReceiver.PrintStaging;
 using ReplaySheet = receiver::DaydayPDF.PrintReceiver.ReplaySheet;
 using Retry = receiver::DaydayPDF.PrintReceiver.FastPrinter.Retry;
 
@@ -64,11 +65,11 @@ internal static class ConversionChecks
         }
     }
 
-    internal static void Replay(string spool, string modeFile, string output)
+    internal static void Replay(string spool, string modeFile, string output, receiver::DaydayPDF.PrintReceiver.WorkbookPictures? workbook = null)
     {
         if (File.Exists(output)) throw new IOException("Output already exists");
         var mode = File.ReadAllBytes(modeFile);
-        using var replay = new receiver::DaydayPDF.PrintReceiver.WindowsPdfReplay(output, "DaydayPDF replay");
+        using var replay = new receiver::DaydayPDF.PrintReceiver.WindowsPdfReplay(output, "DaydayPDF replay", workbook);
         using var input = File.OpenRead(spool);
         receiver::DaydayPDF.PrintReceiver.FastPrinter.ReadPages(input, mode, 0, replay.ReadFonts, default, ignoreModeChanges: true);
         input.Position = 0;
@@ -193,6 +194,32 @@ internal static class ConversionChecks
         try { Prepare(Page(Escape("GpPBeg1\r\n" + pattern.Replace("datasrc false", "datasrc true") + "GSE\r\n"))); throw new Exception("Unknown pattern accepted"); }
         catch (InvalidDataException) { }
 
+        string mask = "1 0 0 setrgbcolor NP 0 0 m 0 4 l 4 4 l 4 0 l CP eoclip /ds <8040> def " +
+            "0 0 translate 0 2 2 { 0 2 2 { 1 index gsave translate 2 2 scale 2 2 true [2 0 0 -2 0 2] ds  imagemask grestore } for pop } for";
+        byte[] Stencil(string body) => Prepare(Page(Escape("GpPBeg1\r\n" + body + "\r\nGSE\r\n")));
+        foreach (bool positive in new[] { true, false })
+        {
+            byte[] rendered = Stencil(positive ? mask : mask.Replace("true", "false"));
+            var paintedCorners = new List<(int, int)>();
+            int fills = 0, brush = -1;
+            for (int at = 0; at < rendered.Length; at += BitConverter.ToInt32(rendered, at + 4))
+            {
+                int type = BitConverter.ToInt32(rendered, at);
+                if (type == 27) paintedCorners.Add((BitConverter.ToInt32(rendered, at + 8), BitConverter.ToInt32(rendered, at + 12)));
+                if (type == 39) brush = BitConverter.ToInt32(rendered, at + 16);
+                if (type == 62) fills++;
+            }
+            (int, int)[] first = positive ? [(0, 16), (16, 0)] : [(16, 16), (0, 0)];
+            if (brush != 255 || fills != 4 || paintedCorners.Count != 8 || !paintedCorners.Take(2).SequenceEqual(first) ||
+                paintedCorners[6] != (first[0].Item1 + 32, first[0].Item2 + 32))
+                throw new Exception("Stencil color, orientation, polarity or tiling changed");
+        }
+        foreach (var bad in new[] { mask.Replace("8040", "80"), mask.Replace("2 2 scale", "3 2 scale"), mask + " unknown" })
+        {
+            try { Stencil(bad); throw new Exception("Invalid stencil accepted"); }
+            catch (InvalidDataException) { }
+        }
+
         byte[] drawing = Prepare(Page(Escape("GpPBeg1\r\n0 0 0 SC 5 setlinewidth 8 setmiterlimit NP 0 0 m 10 "),
             Escape("10 l stroke 20 20 m 30 30 l stroke\r\nGSE\r\n")));
         List<int> types = [];
@@ -211,9 +238,52 @@ internal static class ConversionChecks
         }
     }
 
+    private static void StagingChecks()
+    {
+        string root = Directory.CreateTempSubdirectory("anfy-print-test-").FullName;
+        string target = Path.Combine(root, "print_" + Guid.NewGuid().ToString("N") + ".pdf");
+        string old = target + ".partial.pdf", first = Staging.New(target), next = Staging.New(target);
+        try
+        {
+            using (File.Create(old))
+            using (var held = File.Create(first))
+            {
+                Staging.ClearPrevious(target);
+                if (!File.Exists(old) || !File.Exists(first) || first == next) throw new Exception("Staging collision");
+                try
+                {
+                    try { throw new InvalidDataException("original"); }
+                    finally { Staging.Delete(first); }
+                }
+                catch (InvalidDataException ex) when (ex.Message == "original") { }
+                File.WriteAllText(next, "complete");
+                using var busy = File.Open(next, FileMode.Open, FileAccess.Read, FileShare.None);
+                var release = Task.Run(async () => { await Task.Delay(180); busy.Dispose(); });
+                Staging.Publish(next, target, default);
+                release.GetAwaiter().GetResult();
+            }
+            Staging.ClearPrevious(target);
+            if (File.Exists(old) || File.Exists(first) || File.Exists(next) || File.ReadAllText(target) != "complete")
+                throw new Exception("Failed to publish a single result or clear stale attempts");
+            foreach (var (pdf, complete) in new[] { ("%PDF-1.7\n%%EOF\r\n", true), ("%PDF-1.7\n%%EOF\n12 0 obj", false) })
+            {
+                using var stream = new MemoryStream(System.Text.Encoding.ASCII.GetBytes(pdf));
+                if (receiver::DaydayPDF.PrintReceiver.WindowsPdfReplay.CompletePdf(stream) != complete)
+                    throw new Exception("Partial PDF accepted or valid PDF rejected");
+            }
+        }
+        finally
+        {
+            foreach (string file in new[] { old, first, next, target }) File.Delete(file);
+            Directory.Delete(root);
+        }
+    }
+
     internal static void Run()
     {
         MixedVectorChecks();
+        StagingChecks();
+        WorkbookLogoChecks.Run();
         foreach (var (status, allowed) in new (uint, bool)[] { (0x2018, true), (0x80, true), (0x1080, true), (0x1000, false), (0x1008, false), (0x1004, false) })
             if (receiver::DaydayPDF.PrintReceiver.FastPrinter.CanReceive(status) != allowed)
                 throw new Exception($"Unexpected virtual queue state {status:X}");
@@ -253,6 +323,8 @@ internal static class ConversionChecks
                 }
                 file.Save(path);
             }
+            try { ReplaySheet.Restore(path, [null], default); throw new Exception("Missing page count validation"); }
+            catch (InvalidDataException) { }
             ReplaySheet.Restore(path, [null, mapping], default);
             using var result = PdfReader.Open(path, PdfDocumentOpenMode.Import);
             if (result.PageCount != 2 || result.Pages[0].MediaBox.Width != 612 ||

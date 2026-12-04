@@ -1,3 +1,4 @@
+extern alias receiver;
 using System.Diagnostics;
 using DaydayPDF.Printing;
 
@@ -55,6 +56,11 @@ namespace DaydayPDF.PrintReceiver
 
             if (args is ["--editor-delivery"]) { ConversionChecks.CheckEditorDelivery().GetAwaiter().GetResult(); return 0; }
 
+            if (args is ["--replay-workbook", var xlsx, var spoolFile, var devmode, var destination])
+            {
+                ConversionChecks.Replay(spoolFile, devmode, destination, new receiver::DaydayPDF.PrintReceiver.WorkbookPictures(() => xlsx));
+                return 0;
+            }
             if (args is ["--replay-spool", var spool, var mode, var pdf])
             {
                 ConversionChecks.Replay(spool, mode, pdf);

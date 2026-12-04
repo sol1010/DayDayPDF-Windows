@@ -182,7 +182,7 @@ internal static class FastPrinter
         finally { DeleteDC(dc); }
     }
     private sealed class LatePageModeException : IOException { }
-    internal static int ConvertSpool(Stream input, Stream output, byte[] mode, Func<byte[], Paper> geometry, uint expected, CancellationToken stop, bool defer = false)
+    internal static int ConvertSpool(Stream input, Stream output, byte[] mode, Func<byte[], Paper> geometry, uint expected, CancellationToken stop, bool defer = false, WorkbookPictures? workbook = null)
     {
         var pdf = new VectorPdf(output);
         pdf.Start();
@@ -191,7 +191,7 @@ internal static class FastPrinter
         int count = ReadPages(input, mode, expected, (source, length, settings, token) =>
         {
             if (previous != settings) { paper = geometry(settings); previous = settings; }
-            new EmfPage(pdf, paper!).Render(source, length, token);
+            new EmfPage(pdf, paper!, workbook, token).Render(source, length, token);
         }, stop, defer);
         pdf.Finish();
         return count;
@@ -271,10 +271,15 @@ internal static class FastPrinter
         }
         string template = PrintInbox.NewPath(job.Title);
         string path = Path.Combine(PrintInbox.Root, Path.GetFileNameWithoutExtension(template)[..^49] + "_" + job.Submitted.ToLocalTime().ToString("yyyyMMdd_HHmmss") + "_" + job.Key + ".pdf");
-        string staging = path + ".partial.pdf";
+        string staging = PrintStaging.New(path);
+        void RestartConversion()
+        {
+            PrintStaging.Delete(staging);
+            staging = PrintStaging.New(path);
+        }
         if (!delivered.Contains(job.Key) && !File.Exists(path))
         {
-            if (File.Exists(staging)) File.Delete(staging);
+            PrintStaging.ClearPrevious(path);
             try
             {
                 if (job.DataType.Equals("RAW", StringComparison.OrdinalIgnoreCase))
@@ -301,11 +306,12 @@ internal static class FastPrinter
                 {
                     EmfPage.Require(job.Mode.Length >= 166 && job.DataType.StartsWith("NT EMF", StringComparison.Ordinal));
                     int converted = 0;
+                    var workbook = WorkbookPictures.ForJob(job.Title);
                     uint expected = job.Preparing ? 0 : job.Pages;
                     void Convert(bool defer) => ReadJob(source =>
                     {
                         using var dest = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536);
-                        converted = ConvertSpool(source, dest, job.Mode, m => Paper.From(m, DeviceCaps(m)), expected, stop, defer);
+                        converted = ConvertSpool(source, dest, job.Mode, m => Paper.From(m, DeviceCaps(m)), expected, stop, defer, workbook);
                         dest.Flush(true);
                     });
                     try
@@ -314,16 +320,16 @@ internal static class FastPrinter
                         catch (LatePageModeException)
                         {
                             if (!Current(printer, job, owner)) return;
-                            File.Delete(staging);
+                            RestartConversion();
                             Convert(true);
                         }
                     }
                     catch (InvalidDataException)
                     {
-                        File.Delete(staging);
+                        RestartConversion();
                         if (State(printer, job, owner) == null) return;
                         ReceiverProgress.At(ReceiverStage.Converting, job.Id);
-                        using var replay = new WindowsPdfReplay(staging, job.Title);
+                        using var replay = new WindowsPdfReplay(staging, job.Title, workbook);
                         if (job.Preparing)
                         {
                             bool first = true;
@@ -348,9 +354,9 @@ internal static class FastPrinter
                         (final.Pages != 0 && final.Pages != converted))) throw new WaitForCompleteException();
                 }
                 if (!Current(printer, job, owner)) return;
-                File.Move(staging, path);
+                PrintStaging.Publish(staging, path, stop);
             }
-            finally { if (File.Exists(staging)) File.Delete(staging); }
+            finally { PrintStaging.Delete(staging); }
         }
         stop.ThrowIfCancellationRequested();
         if (Current(printer, job, owner))

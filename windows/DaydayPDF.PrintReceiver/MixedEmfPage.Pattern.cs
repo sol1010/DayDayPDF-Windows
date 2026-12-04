@@ -20,9 +20,93 @@ internal sealed partial class MixedEmfPage
         string[] p = path.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         Check(p.Length == 15 && p[0] == "NP" && p[3] == "m" && p[6] == "l" && p[9] == "l" &&
             p[12] == "l" && p[13] == "CP" && p[14] == operation);
-        double l = Coordinate(p[1]), t = Coordinate(p[2]), r = Coordinate(p[4]), b = Coordinate(p[8]);
-        Check(Coordinate(p[5]) == t && Coordinate(p[7]) == r && Coordinate(p[10]) == l && Coordinate(p[11]) == b);
+        double l = Coordinate(p[1]), t = Coordinate(p[2]), r = Coordinate(p[7]), b = Coordinate(p[8]);
+        double x1 = Coordinate(p[4]), y1 = Coordinate(p[5]), x3 = Coordinate(p[10]), y3 = Coordinate(p[11]);
+        Check((x1 == r && y1 == t && x3 == l && y3 == b) || (x1 == l && y1 == b && x3 == r && y3 == t));
         return (Math.Min(l, r), Math.Min(t, b), Math.Max(l, r), Math.Max(t, b));
+    }
+
+    private void DrawStencil(string body, CancellationToken stop)
+    {
+        int clipStart = body.IndexOf("NP", StringComparison.Ordinal);
+        int definition = body.IndexOf("/ds", StringComparison.Ordinal);
+        int close = body.IndexOf('>');
+        Check(clipStart > 0 && definition > clipStart && close > definition + 3);
+        var color = body[..clipStart].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        Check(color.Length == 4 && color[3] is "setrgbcolor" or "SC");
+        int Channel(int i)
+        {
+            double component = Coordinate(color[i]);
+            Check(component is >= 0 and <= 1);
+            return (int)Math.Round(component * 255);
+        }
+        int brush = Channel(0) | Channel(1) << 8 | Channel(2) << 16;
+        var clip = RectanglePath(body[clipStart..definition], "eoclip");
+        string data = body[(definition + 3)..close].Trim();
+        Check(data.StartsWith('<'));
+        var words = new Queue<string>(body[(close + 1)..].Replace("[", " [ ").Replace("]", " ] ")
+            .Replace("{", " { ").Replace("}", " } ").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        string Next() => words.TryDequeue(out var token) ? token : throw new InvalidDataException("인쇄 무늬 정의가 끝나지 않았습니다.");
+        void Expect(params ReadOnlySpan<string> values)
+        {
+            foreach (string value in values) Check(Next() == value);
+        }
+        double Number() => Coordinate(Next());
+        Expect("def");
+        double x = Number(), y = Number();
+        Expect("translate", "0");
+        double dy = Number(), endY = Number();
+        Expect("{", "0");
+        double dx = Number(), endX = Number();
+        Expect("{", "1", "index", "gsave", "translate");
+        double sx = Number(), sy = Number();
+        Expect("scale");
+        Check(int.TryParse(Next(), NumberStyles.None, CultureInfo.InvariantCulture, out int w) && w is >= 1 and <= 256);
+        Check(int.TryParse(Next(), NumberStyles.None, CultureInfo.InvariantCulture, out int h) && h is >= 1 and <= 256);
+        string polarity = Next();
+        Check(polarity is "true" or "false");
+        Expect("[");
+        Check(Number() == w && Number() == 0 && Number() == 0 && Number() == -h && Number() == 0 && Number() == h);
+        Expect("]", "ds", "imagemask", "grestore", "}", "for", "pop", "}", "for");
+        Check(words.Count == 0 && dx >= 1d / Fraction && dy >= 1d / Fraction && sx == dx && sy == dy && endX >= 0 && endY >= 0);
+        int stride = (w + 7) / 8;
+        string hex = string.Concat(data[1..].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        Check(hex.Length == 2 * stride * h && hex.All(Uri.IsHexDigit));
+        byte[] mask = Convert.FromHexString(hex);
+        bool paintOnOne = polarity == "true";
+        bool Paint(int row, int col) => ((mask[row * stride + col / 8] & (0x80 >> (col % 8))) != 0) == paintOnOne;
+
+        int firstX = Math.Max(0, (int)Math.Floor((clip.L - x) / dx)), firstY = Math.Max(0, (int)Math.Floor((clip.T - y) / dy));
+        int lastX = Math.Min((int)Math.Floor(endX / dx), (int)Math.Ceiling((clip.R - x) / dx) - 1);
+        int lastY = Math.Min((int)Math.Floor(endY / dy), (int)Math.Ceiling((clip.B - y) / dy) - 1);
+        if (lastX < firstX || lastY < firstY) return;
+        Check((long)(lastX - firstX + 1) * (lastY - firstY + 1) <= 16_777_216 / (w * h));
+        Record(30, Unit(clip.L), Unit(clip.T), Unit(clip.R), Unit(clip.B));
+        Record(39, handle, 0, brush, 0);
+        Record(37, handle);
+        for (int ty = firstY; ty <= lastY; ty++)
+        for (int tx = firstX; tx <= lastX; tx++)
+        {
+            stop.ThrowIfCancellationRequested();
+            double left = x + tx * dx, top = y + ty * dy;
+            bool started = false;
+            for (int row = 0; row < h; row++)
+            {
+                int y1 = Unit(top + dy * (h - row - 1) / h), y2 = Unit(top + dy * (h - row) / h);
+                for (int col = 0; col < w;)
+                {
+                    if (!Paint(row, col)) { col++; continue; }
+                    int first = col++;
+                    while (col < w && Paint(row, col)) col++;
+                    int x1 = Unit(left + dx * first / w), x2 = Unit(left + dx * col / w);
+                    if (x1 == x2 || y1 == y2) continue;
+                    if (!started) { Record(59); started = true; }
+                    Record(27, x1, y1); Record(54, x2, y1); Record(54, x2, y2); Record(54, x1, y2); Record(61);
+                }
+            }
+            if (started) { Record(60); Record(62, bounds); }
+        }
+        Record(37, unchecked((int)0x80000000)); Record(40, handle);
     }
 
     private void DrawPattern(string body, CancellationToken stop)

@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 
 namespace DaydayPDF.PrintReceiver;
 
-internal sealed class EmfPage(VectorPdf pdf, Paper paper)
+internal sealed class EmfPage(VectorPdf pdf, Paper paper, WorkbookPictures? workbook = null, CancellationToken cancellation = default)
 {
     private readonly List<int> images = [];
     private readonly Dictionary<(int, int), Tile> tiles = [];
@@ -153,6 +153,7 @@ internal sealed class EmfPage(VectorPdf pdf, Paper paper)
         int bw = I(r, off + 4), bh = I(r, off + 8), bits = H(r, off + 14);
         if (bits == 24)
         {
+            if (sh == 1 && workbook?.Get(cancellation).Count > 0) throw new InvalidDataException("통합문서 이미지를 원본과 대조합니다.");
             Require(sw == dw && sw == bw && sh == 1 && dh == 1 && bh == 1 && sw > 0 && sw < 100000 && nb >= sw * 3);
             int a = Math.Max(l, x), z = Math.Min(right, checked(x + sw));
             if (y >= t && y < b && a < z) Row(a, y, r.Slice(checked(ob + (a - x) * 3), (z - a) * 3));

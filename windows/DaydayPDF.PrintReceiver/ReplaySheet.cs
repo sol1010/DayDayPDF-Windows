@@ -20,15 +20,16 @@ internal sealed record ReplaySheet(double Width, double Height, double Scale, do
         return new(width, height, scale, target[6] * sx, target[7] * sy);
     }
 
-    internal static void Restore(string path, List<ReplaySheet?> sheets, CancellationToken stop)
+    internal static void Restore(string path, List<ReplaySheet?> sheets, CancellationToken stop, ReplayImages? images = null)
     {
-        if (sheets.All(sheet => sheet is null)) return;
         string corrected = path + ".paper-" + Guid.NewGuid().ToString("N");
         try
         {
             using (var document = PdfReader.Open(path, PdfDocumentOpenMode.Modify))
             {
-                if (sheets.Count != document.PageCount) throw new InvalidDataException("변환한 페이지 수가 원본과 다릅니다.");
+                if (sheets.Count + (images?.Count ?? 0) != document.PageCount) throw new InvalidDataException("변환한 페이지 수가 원본과 다릅니다.");
+                if (images?.HasImages != true && sheets.All(sheet => sheet is null)) return;
+                if (images?.HasImages == true) images.Restore(document, sheets.Count, stop);
                 for (int i = 0; i < sheets.Count; i++)
                 {
                     stop.ThrowIfCancellationRequested();
@@ -47,8 +48,8 @@ internal sealed record ReplaySheet(double Width, double Height, double Scale, do
                 document.Save(corrected);
             }
             stop.ThrowIfCancellationRequested();
-            File.Move(corrected, path, true);
+            PrintStaging.Publish(corrected, path, stop, replace: true);
         }
-        finally { if (File.Exists(corrected)) File.Delete(corrected); }
+        finally { PrintStaging.Delete(corrected); }
     }
 }

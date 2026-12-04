@@ -120,16 +120,13 @@ internal static class Program
                     await destination.WriteAsync(buffer.AsMemory(0, read), stop);
                 }
                 await destination.FlushAsync(stop);
-                destination.Position = Math.Max(0, destination.Length - 4096);
-                byte[] tail = new byte[destination.Length - destination.Position];
-                await destination.ReadExactlyAsync(tail, stop);
-                if (!Encoding.ASCII.GetString(tail).Contains("%%EOF", StringComparison.Ordinal)) throw new InvalidDataException("인쇄 PDF 수신이 완료되지 않았습니다.");
+                if (!WindowsPdfReplay.CompletePdf(destination)) throw new InvalidDataException("인쇄 PDF 수신이 완료되지 않았습니다.");
             }
             stop.ThrowIfCancellationRequested();
-            File.Move(staging, path);
+            PrintStaging.Publish(staging, path, stop);
             return path;
         }
-        finally { if (File.Exists(staging)) File.Delete(staging); }
+        finally { PrintStaging.Delete(staging); }
     }
 
     private static void OpenInEditor(string path, CancellationToken stop) =>

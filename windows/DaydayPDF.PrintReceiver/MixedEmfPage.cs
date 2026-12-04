@@ -183,6 +183,12 @@ internal sealed partial class MixedEmfPage
         int scale = BitConverter.SingleToInt32Bits(1f / Fraction);
         Record(35, scale, 0, 0, scale, 0, 0);
         Record(75, 0, 5);
+        if (body.Contains("imagemask", StringComparison.Ordinal))
+        {
+            DrawStencil(body, stop);
+            Record(34, -1);
+            return;
+        }
         if (body.Contains("/readimage", StringComparison.Ordinal))
         {
             DrawPattern(body, stop);

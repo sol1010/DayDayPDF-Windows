@@ -10,6 +10,7 @@ internal sealed class WindowsPdfReplay : IDisposable
     private readonly string printer;
     private readonly string path;
     private readonly string title;
+    private readonly WorkbookPictures? pictures;
     private IntPtr dc;
     private bool active;
     private string? defaultBeforeReplay;
@@ -18,6 +19,7 @@ internal sealed class WindowsPdfReplay : IDisposable
     private int[] sourceCaps = [];
     private ReplaySheet? sheet;
     private readonly List<ReplaySheet?> pages = [];
+    private readonly ReplayImages images = new();
 
     [StructLayout(LayoutKind.Sequential)]
     private struct QueueInfo
@@ -57,10 +59,11 @@ internal sealed class WindowsPdfReplay : IDisposable
     [DllImport("gdi32.dll", SetLastError = true)] private static extern bool PlayEnhMetaFile(IntPtr dc, IntPtr emf, ref Rect rect);
     [DllImport("gdi32.dll")] private static extern bool DeleteEnhMetaFile(IntPtr emf);
 
-    internal WindowsPdfReplay(string output, string name)
+    internal WindowsPdfReplay(string output, string name, WorkbookPictures? workbook = null)
     {
         path = output;
         title = name;
+        pictures = workbook ?? WorkbookPictures.ForJob(name);
         EnumPrinters(2, null, 2, IntPtr.Zero, 0, out uint needed, out _);
         if (needed == 0 || needed > 16 * 1024 * 1024) throw new IOException("Windows PDF 프린터를 조회할 수 없습니다.");
         IntPtr buffer = Marshal.AllocHGlobal((int)needed);
@@ -176,6 +179,12 @@ internal sealed class WindowsPdfReplay : IDisposable
             segment.Offset != 0 || segment.Count != length) throw new InvalidDataException();
         byte[] page = MixedEmfPage.Prepare(segment.Array!, length, stop);
         if (!ReferenceEquals(page, segment.Array)) length = page.Length;
+        if (pictures != null)
+        {
+            var restored = WorkbookLogoReplay.Prepare(page, length, pictures, images, stop);
+            if (!ReferenceEquals(restored, page)) { page = restored; length = restored.Length; }
+        }
+        images.Collect(page.AsSpan(0, length));
         SetPaper(mode);
         if (!active)
         {
@@ -201,7 +210,9 @@ internal sealed class WindowsPdfReplay : IDisposable
 
     internal void Finish(CancellationToken stop)
     {
-        if (!active || EndDoc(dc) <= 0) throw new Win32Exception();
+        if (!active) throw new InvalidDataException("PDF로 변환할 페이지가 없습니다.");
+        images.AppendReferences(dc, stop);
+        if (EndDoc(dc) <= 0) throw new Win32Exception();
         active = false;
         var inactivity = System.Diagnostics.Stopwatch.StartNew();
         long lastSize = -1;
@@ -218,7 +229,7 @@ internal sealed class WindowsPdfReplay : IDisposable
             stop.WaitHandle.WaitOne(150);
             if (inactivity.Elapsed >= TimeSpan.FromMinutes(3)) throw new IOException("Windows PDF 출력이 완료되지 않았습니다.");
         }
-        ReplaySheet.Restore(path, pages, stop);
+        ReplaySheet.Restore(path, pages, stop, images);
     }
 
     internal static bool CompletePdf(Stream file)
@@ -231,7 +242,9 @@ internal sealed class WindowsPdfReplay : IDisposable
         byte[] tail = new byte[(int)Math.Min(1024, file.Length)];
         file.Position = file.Length - tail.Length;
         file.ReadExactly(tail);
-        return tail.AsSpan().LastIndexOf("%%EOF"u8) >= 0;
+        int end = tail.Length;
+        while (end > 0 && tail[end - 1] is 0 or 9 or 10 or 12 or 13 or 32) end--;
+        return tail.AsSpan(0, end).EndsWith("%%EOF"u8);
     }
 
     public void Dispose()
