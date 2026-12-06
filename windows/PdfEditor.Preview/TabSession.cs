@@ -46,6 +46,7 @@ public sealed class TabSession : INotifyPropertyChanged
     public bool IsTemporaryPrint => TemporaryPrintPath is not null;
     public bool ViewReady { get; internal set; }
     public bool DocumentSent { get; internal set; }
+    internal bool IsReadingDocument { get; set; }
     internal string? PrintOpenRequestId { get; set; }
     internal string? ConfirmedPrintPath { get; set; }
     internal int SaveTargetRevision { get; set; }

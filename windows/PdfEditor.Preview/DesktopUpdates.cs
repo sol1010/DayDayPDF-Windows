@@ -23,6 +23,18 @@ internal sealed class DesktopUpdates
     internal bool CanInstall => Available && _status == "ready" && _ready is not null;
     private string _status = "off";
     private long _received;
+    internal int? DownloadPercent => _status == "downloading" && _offered is { Size: > 0 } release
+        ? (int)Math.Clamp(100L * _received / release.Size, 0, 100) : null;
+
+    internal string? ActivityText => _status switch
+    {
+        "checking" => "업데이트 확인 중…",
+        "downloading" => DownloadPercent is int percent ? $"업데이트 다운로드 {percent}%" : "업데이트 다운로드 중…",
+        "verifying" => "업데이트 파일 검증 중…",
+        "ready" when Enabled => "종료 시 업데이트",
+        "installing" => "업데이트 설치 준비 중…",
+        _ => null
+    };
     private DateTimeOffset? _checkedAt;
     private bool _autoInstalled;
     private Version? _failedInstall;

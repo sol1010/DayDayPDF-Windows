@@ -149,7 +149,12 @@ internal static class UpdateFeedChecks
             Expect("available");
             if (downloads != 0 || updates.StartManualInstaller()) throw new Exception("Check applied an update");
             var states = new System.Collections.Concurrent.ConcurrentQueue<string>();
-            updates.Changed += () => states.Enqueue(JsonSerializer.SerializeToElement(updates.Snapshot).GetProperty("status").GetString()!);
+            var labels = new System.Collections.Concurrent.ConcurrentQueue<(string State, string? Label, int? Percent)>();
+            updates.Changed += () => {
+                var state = JsonSerializer.SerializeToElement(updates.Snapshot).GetProperty("status").GetString()!;
+                states.Enqueue(state);
+                labels.Enqueue((state, updates.ActivityText, updates.DownloadPercent));
+            };
             await updates.Check(download: true);
             Expect("ready");
             var snapshot = JsonSerializer.SerializeToElement(updates.Snapshot);
@@ -158,6 +163,13 @@ internal static class UpdateFeedChecks
                 snapshot.GetProperty("checkedAt").GetDateTimeOffset() == default ||
                 !states.Distinct().SequenceEqual(new[] { "checking", "downloading", "verifying", "ready" }))
                 throw new Exception("Incomplete update progress");
+            if (labels.Any(item => item.State switch {
+                "checking" => item.Label != "업데이트 확인 중…" || item.Percent.HasValue,
+                "downloading" => item.Percent is not (>= 0 and <= 100) || item.Label != $"업데이트 다운로드 {item.Percent}%",
+                "verifying" => item.Label != "업데이트 파일 검증 중…" || item.Percent.HasValue,
+                "ready" => item.Label != null || item.Percent.HasValue,
+                _ => true
+            })) throw new Exception("Unexpected editor update indicator");
             var cached = new DesktopUpdates(http, cache.FullName, new Version(0, 0, 0, 0), true, Launch);
             var cachedStates = new List<string>();
             cached.Changed += () => cachedStates.Add(JsonSerializer.SerializeToElement(cached.Snapshot).GetProperty("status").GetString()!);
@@ -172,6 +184,7 @@ internal static class UpdateFeedChecks
             await updates.Check(download: true);
             if (!updates.StartManualInstaller()) throw new Exception("Manual install refused");
             Expect("installing");
+            if (updates.ActivityText != "업데이트 설치 준비 중…" || updates.DownloadPercent.HasValue) throw new Exception("Missing install handoff indicator");
             await updates.Check(download: true);
             updates.Exit(normal: true);
             if (updates.StartManualInstaller() || launches != 1 || downloads != 2) throw new Exception("Duplicate installation");

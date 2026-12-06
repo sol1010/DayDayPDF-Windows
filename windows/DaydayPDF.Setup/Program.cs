@@ -76,7 +76,7 @@ internal static class Program
                 if (!manual && !Equals(Registry.GetValue(@"HKEY_CURRENT_USER\Software\DaydayPDF\Updates", "Automatic", 0), 1)) return 0;
                 if (!File.Exists(Marker) || !File.Exists(Executable)) return 0;
                 if (new System.Version(FileVersionInfo.GetVersionInfo(Executable).FileVersion!) >= typeof(Program).Assembly.GetName().Version!) return 0;
-                Install();
+                ShowUpdateProgress();
                 if (!manual) RecordAutoInstall("LastAutoInstalledVersion");
                 if (manual) Process.Start(new ProcessStartInfo(Executable) { UseShellExecute = false })?.Dispose();
                 return 0;
@@ -131,6 +131,30 @@ internal static class Program
         };
         panel.Children.Add(button); window.Content = panel;
         app.Run(window); return 0;
+    }
+
+    private static void ShowUpdateProgress()
+    {
+        var window = new Window {
+            Title = Product + " 업데이트", Width = 360, SizeToContent = SizeToContent.Height,
+            ResizeMode = ResizeMode.NoResize, ShowActivated = false, WindowStartupLocation = WindowStartupLocation.CenterScreen
+        };
+        var panel = new StackPanel { Margin = new Thickness(22) };
+        panel.Children.Add(new TextBlock { Text = Product + " 업데이트 중", FontSize = 18, FontWeight = FontWeights.SemiBold });
+        var status = new TextBlock { Text = "설치 파일 확인 중…", Margin = new Thickness(0, 10, 0, 14) };
+        panel.Children.Add(status);
+        panel.Children.Add(new ProgressBar { IsIndeterminate = true, Height = 4 });
+        window.Content = panel;
+        bool finished = false;
+        Exception? failure = null;
+        window.Closing += (_, e) => e.Cancel = !finished;
+        window.Loaded += async (_, _) => {
+            try { await Task.Run(() => Install(text => window.Dispatcher.Invoke(() => { status.Text = text; }), waitForPending: false)); }
+            catch (Exception error) { failure = error; }
+            finally { finished = true; window.Close(); }
+        };
+        new Application().Run(window);
+        if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
     }
 
     private static Mutex AcquireSetupLock()
@@ -200,7 +224,7 @@ internal static class Program
         catch (UnauthorizedAccessException) { } catch (System.Security.SecurityException) { } catch (IOException) { }
     }
 
-    private static void Install(Action<string>? report = null, CancellationToken cancel = default)
+    private static void Install(Action<string>? report = null, CancellationToken cancel = default, bool waitForPending = true)
     {
         using var lockFile = AcquireSetupLock();
         RequireOwnedDirectory();
@@ -220,21 +244,24 @@ internal static class Program
             stopReceiver = updateReceiver && ReceiverRunning();
             return PendingSetupWork(SetupPrintGate.NeedsQueueCheck(configured, stopReceiver), configured, updateEditor);
         }
-        SetupPrintGate.Wait(Pending, report, cancel);
+        var waitStatus = waitForPending ? report : null;
+        SetupPrintGate.Wait(Pending, waitStatus, cancel);
         string staging = Path.Combine(InstallRoot, "DaydayPDF.new");
         string backup = Path.Combine(InstallRoot, "DaydayPDF.previous");
         string receiverBackup = ReceiverPath + ".previous", receiverStaging = ReceiverPath + ".new";
         bool hadReceiver = File.Exists(ReceiverPath);
         string iconBackup = PdfIconPath + ".previous";
         bool hadPdfIcon = File.Exists(PdfIconPath);
+        report?.Invoke("프린터 구성 확인 중…");
         NativePortMonitor.Ensure(false);
-        if (!configured) SetupPrintGate.Wait(Pending, report, cancel);
+        if (!configured) SetupPrintGate.Wait(Pending, waitStatus, cancel);
         cancel.ThrowIfCancellationRequested();
         if (stopReceiver) StopReceiver();
         try
         {
             if (updateEditor)
             {
+                report?.Invoke("편집기 업데이트 중…");
                 using (var destination = new FileStream(staging, FileMode.Create, FileAccess.Write, FileShare.None)) payload.CopyTo(destination);
                 if (File.Exists(Executable)) { File.Replace(staging, Executable, backup, true); replacedEditor = true; }
                 else File.Move(staging, Executable);
@@ -242,11 +269,13 @@ internal static class Program
             File.WriteAllText(Marker, "DaydayPDF.Setup.v1");
             if (updateReceiver)
             {
+                report?.Invoke("인쇄 수신기 업데이트 중…");
                 using (var destination = File.Create(receiverStaging)) receiver.CopyTo(destination);
                 if (hadReceiver) File.Replace(receiverStaging, ReceiverPath, receiverBackup, true);
                 else File.Move(receiverStaging, ReceiverPath);
                 replacedReceiver = true;
             }
+            report?.Invoke("설치 마무리 중…");
             if (hadPdfIcon) File.Copy(PdfIconPath, iconBackup, true);
             using (var destination = File.Create(PdfIconPath)) pdfIcon.CopyTo(destination);
             StartReceiver();

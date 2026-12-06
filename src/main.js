@@ -6,7 +6,9 @@ const editorMode = 'desktop-view';
 const bootProgressTimer = setTimeout(() => bootSplash?.classList.add('showProgress'), 2000);
 
 let readyAnnounced = false;
+let bootFadeDeadline;
 function finishBootSplash() {
+  clearTimeout(bootFadeDeadline);
   bootSplash?.remove();
   if (!readyAnnounced) {
     readyAnnounced = true;
@@ -17,10 +19,11 @@ function finishBootSplash() {
 function fadeOutBootSplash() {
   if (!bootSplash) { finishBootSplash(); return; }
   clearTimeout(bootProgressTimer);
+  bootFadeDeadline = setTimeout(finishBootSplash, 800);
   requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (readyAnnounced) return;
     bootSplash.classList.add('fadeOut');
     bootSplash.addEventListener('transitionend', finishBootSplash, { once: true });
-    setTimeout(finishBootSplash, 800);
   }));
 }
 

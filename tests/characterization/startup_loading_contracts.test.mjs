@@ -111,13 +111,36 @@ test('PC loading UI keeps the normal top-right close affordance and never hides 
 
   assert.doesNotMatch(template + shellCss, /appBootExit/);
   assert.match(main, /setTimeout\(\(\) => bootSplash\?\.classList\.add\('showProgress'\), 2000\)/);
+  assert.match(main, /bootFadeDeadline = setTimeout\(finishBootSplash, 800\);\s*requestAnimationFrame/);
   assert.match(main, /type: 'startup-error'/);
   assert.match(xaml,
     /x:Name="StartupLoadingCloseButton"[\s\S]{0,400}Content="&#xE8BB;"[\s\S]{0,240}CloseCaptionButtonStyle/);
   assert.match(host,
     /StartupLoadingProgress\.Visibility = Visibility\.Visible;[\s\S]{0,120}StartupLoadingCloseButton\.Visibility = Visibility\.Visible/);
+  const ready = host.slice(host.indexOf('if (type == "view-ready")'), host.indexOf('if (type == "window-resize")'));
+  assert.match(ready, /DismissStartupLoadingOverlay\(\);[\s\S]*?dismiss-boot-splash[\s\S]*?await SendPendingDocumentAsync/);
+  assert.match(host, /window\.RefreshActivityStatus\(\);\s*foreach \(TabSession tab/);
   assert.match(host, /controller\.IsVisible = true/);
   assert.match(host, /SetContentHostVisible\(true\)/);
   assert.doesNotMatch(host, /controller\.IsVisible = session\.ViewReady/);
   assert.match(host, /_startupReadyTimeoutTimer = new\(\) \{ Interval = TimeSpan\.FromSeconds\(60\) \}/);
+});
+
+test('both native loading screens use the same product name as the editor splash', async () => {
+  const [xaml, host, svg] = await Promise.all([
+    readFile(new URL('../../windows/PdfEditor.Preview/MainWindow.xaml', import.meta.url), 'utf8'),
+    readFile(new URL('../../windows/PdfEditor.Preview/MainWindow.xaml.cs', import.meta.url), 'utf8'),
+    readFile(new URL('../../src/assets/daydaypdf-wordmark.svg', import.meta.url), 'utf8'),
+  ]);
+  const name = /const string ProductName = "([^"]+)"/.exec(host)?.[1];
+  assert.ok(name);
+  assert.equal(/<text\b[^>]*>([^<]+)<\/text>/.exec(svg)?.[1], name);
+  assert.match(xaml, /x:Key="LoadingWordmark"[^>]*>\s*<Setter Property="Text" Value="\{x:Static local:MainWindow\.ProductName\}"/);
+  for (const screen of ['LoadingOverlay', 'StartupLoadingOverlay']) {
+    const start = xaml.indexOf('x:Name="' + screen + '"');
+    assert.ok(start >= 0);
+    const overlay = xaml.slice(start, xaml.indexOf('</Border>', start));
+    assert.match(overlay, /<TextBlock Style="\{StaticResource LoadingWordmark\}"/);
+    assert.doesNotMatch(overlay, /<Path\b/);
+  }
 });

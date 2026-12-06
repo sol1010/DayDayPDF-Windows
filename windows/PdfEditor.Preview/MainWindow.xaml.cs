@@ -75,7 +75,8 @@ public partial class MainWindow : Window
     private static readonly string PreviewVersion =
         typeof(MainWindow).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()
             ?.InformationalVersion ?? "DEV";
-    private static readonly string ProductTitle = $"anfyPDF {PreviewVersion}";
+    public const string ProductName = "anfyPDF";
+    private static readonly string ProductTitle = $"{ProductName} {PreviewVersion}";
 #if PDF_EDITOR_PREVIEW
     private const bool PreviewAccessBypass = true;
 #else
@@ -224,6 +225,22 @@ public partial class MainWindow : Window
         ApplyWindowsTitleBarTheme();
     }
 
+    private string _startupStage = "편집기 시작 중…";
+
+    private void RefreshActivityStatus()
+    {
+        var updates = (Application.Current as App)?.Updates;
+        string? update = updates?.ActivityText;
+        bool reading = _activeSession?.IsReadingDocument == true;
+        ActivityStatus.Text = reading && update is not null ? "PDF 읽는 중 · " + update
+            : reading ? "PDF 읽는 중…" : update ?? string.Empty;
+        if (_startupOverlayDismissed) return;
+        StartupStatusText.Text = update is null ? _startupStage : _startupStage + "  ·  " + update;
+        int? percent = updates?.DownloadPercent;
+        StartupLoadingProgress.IsIndeterminate = !percent.HasValue;
+        StartupLoadingProgress.Value = percent ?? 0;
+    }
+
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
         _startupProgressTimer.Start();
@@ -237,6 +254,8 @@ public partial class MainWindow : Window
             EnsureControllerParkingHostHandle();
             _environment = await BrowserRuntime.GetEnvironmentAsync();
             _initialized = true;
+            _startupStage = _recoveryTabs.Count > 0 ? "이전 탭 복원 중…" : "편집 화면 여는 중…";
+            RefreshActivityStatus();
             if (_recoveryTabs.Count > 0)
             {
                 _restoringDesktopTabs = true;
@@ -283,6 +302,11 @@ public partial class MainWindow : Window
         };
         TabRegistry.Register(session, this);
         NativeTabs.Add(session);
+        if (!_startupOverlayDismissed && session.PendingOpenPath is not null)
+        {
+            _startupStage = "PDF 여는 중…";
+            RefreshActivityStatus();
+        }
         if (readWhileStarting && session.PendingOpenPath is { } openPath)
             session.BeginFileRead(stop => ReadFileBufferAsync(openPath, stop));
         string stage = "WebView2 Controller 생성";
@@ -552,6 +576,16 @@ public partial class MainWindow : Window
                 SetSessionMemoryTarget(session, IsActive && session == _activeSession);
                 if (session.PendingOpenPath is null) _ = RefreshSaveTargetAsync(session);
                 await PushAccessPolicyAsync(session);
+                if (session == _activeSession)
+                {
+                    StopContentProgressDelay();
+                    AttachController(session);
+                    LoadingOverlay.Visibility = Visibility.Collapsed;
+                    SetContentHostVisible(true);
+                    DismissStartupLoadingOverlay();
+                }
+                SendHostCommand(session, new { cmd = "dismiss-boot-splash" });
+                SendWindowResizeState(session);
                 await SendPendingDocumentAsync(session);
                 if (session.PasteClipboardOnReady)
                 {
@@ -563,16 +597,6 @@ public partial class MainWindow : Window
                     });
                     session.PendingClipboardTitle = null;
                 }
-                if (session == _activeSession)
-                {
-                    StopContentProgressDelay();
-                    AttachController(session);
-                    LoadingOverlay.Visibility = Visibility.Collapsed;
-                    SetContentHostVisible(true);
-                    DismissStartupLoadingOverlay();
-                }
-                SendHostCommand(session, new { cmd = "dismiss-boot-splash" });
-                SendWindowResizeState(session);
                 await DrainPendingRequestsAsync();
                 return;
             }
@@ -1009,14 +1033,33 @@ public partial class MainWindow : Window
     {
         if (!session.ViewReady || session.DocumentSent || session.PendingOpenPath is null) return;
         session.DocumentSent = true;
+        session.IsReadingDocument = true;
+        session.Owner?.RefreshActivityStatus();
         try
         {
             await SendFileBufferAsync(session, session.PendingOpenPath, "open-document");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            session.DocumentSent = false;
+            if (session.Owner is { } owner && !owner._closing)
+            {
+                session.PendingOpenPath = null;
+                session.DocPath = null;
+                SaveDesktopRecoveryManifest();
+                MessageBox.Show(owner, "PDF를 읽지 못했습니다.\n\n" + error.Message, ProductTitle,
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
         }
         catch
         {
             session.DocumentSent = false;
             throw;
+        }
+        finally
+        {
+            session.IsReadingDocument = false;
+            session.Owner?.RefreshActivityStatus();
         }
     }
 
@@ -1322,6 +1365,7 @@ public partial class MainWindow : Window
         foreach (TabSession tab in NativeTabs)
             tab.IsActive = tab == session;
         _activeSession = session;
+        RefreshActivityStatus();
         PendingIdleFlush.Remove(session.Id);
         session.LastViewedTimestamp = Stopwatch.GetTimestamp();
         EnsureNativeTabVisible(session);
@@ -1331,7 +1375,8 @@ public partial class MainWindow : Window
             SetSessionMemoryTarget(previous, normal: false);
         SetSessionMemoryTarget(session, IsActive);
         LoadingOverlay.Visibility = session.ViewReady ? Visibility.Collapsed : Visibility.Visible;
-        LoadingStatusText.Text = string.Empty;
+        LoadingStatusText.Text = session.RestoreFromAutosave ? "이전 탭 복원 중…"
+            : session.PendingOpenPath is not null ? "PDF 여는 중…" : "편집 화면 여는 중…";
         if (session.ViewReady) StopContentProgressDelay();
         else BeginContentProgressDelay();
         SetContentHostVisible(true);
@@ -2977,8 +3022,11 @@ public partial class MainWindow : Window
     {
         if (((App)Application.Current).Updates is not { } updates) return;
         foreach (MainWindow window in OpenWindows.Values.ToArray())
+        {
+            window.RefreshActivityStatus();
             foreach (TabSession tab in window.NativeTabs)
                 if (tab.ViewReady) window.SendHostCommand(tab, updates.Snapshot);
+        }
     }
 
     private static void ApplyEditorThemeAcrossWindows(string theme)
