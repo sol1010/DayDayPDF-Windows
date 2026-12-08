@@ -12,7 +12,7 @@ export function createDesktopMergeAdapter({ windowObject, host, exportSnapshot }
       pending.set(requestId, job);
       try {
         if (tabId) {
-          job.channel = new windowObject.BroadcastChannel('daydaypdf-merge:' + requestId);
+          job.channel = new windowObject.BroadcastChannel('anfypdf-merge:' + requestId);
           job.channel.onmessage = event => {
             const message = event.data;
             if (message?.requestId !== requestId) return;
@@ -28,7 +28,7 @@ export function createDesktopMergeAdapter({ windowObject, host, exportSnapshot }
       finish(message.requestId, message.error ? new Error(message.error) : null, message.documents);
     else if (message?.cmd === 'merge-snapshot-request' && /^[a-f0-9-]{36}$/i.test(message.requestId || '')) {
       (async () => {
-        const channel = new windowObject.BroadcastChannel('daydaypdf-merge:' + message.requestId);
+        const channel = new windowObject.BroadcastChannel('anfypdf-merge:' + message.requestId);
         try { channel.postMessage({ requestId: message.requestId, packet: await exportSnapshot() }); }
         catch (error) { channel.postMessage({ requestId: message.requestId, error: String(error?.message || error) }); }
         finally { channel.close(); }

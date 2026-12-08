@@ -132,7 +132,8 @@ export function getOcrTextLines(data = {}) {
   return lines;
 }
 
-const OCR_LAYER = PDFName.of('DaydayPDFOCRText');
+const OCR_LAYER = PDFName.of('anfyPDFOCRText');
+const OLD_OCR_LAYER = PDFName.of('DaydayPDFOCRText');
 
 function isLegacyOcrStream(stream, resources) {
   if (!(stream instanceof PDFRawStream)) return false;
@@ -155,16 +156,20 @@ export async function prepareOcrSource(sourceBytes, { forceOcr = false } = {}) {
   for (const page of document.getPages()) {
     const contents = page.node.Contents();
     if (!(contents instanceof PDFArray)) continue;
-    const ownedLayer = forceOcr ? page.node.get(OCR_LAYER) : null;
+    const layers = forceOcr ? [page.node.get(OCR_LAYER), page.node.get(OLD_OCR_LAYER)].filter(Boolean) : [];
     for (let index = contents.size() - 1; index >= 0; index--) {
       const entry = contents.get(index);
-      if ((ownedLayer && entry === ownedLayer)
+      if (layers.includes(entry)
           || (legacy && isLegacyOcrStream(document.context.lookup(entry), page.node.Resources()))) {
         contents.remove(index);
         changed = true;
       }
     }
-    if (ownedLayer) page.node.delete(OCR_LAYER);
+    if (layers.length) {
+      page.node.delete(OCR_LAYER);
+      page.node.delete(OLD_OCR_LAYER);
+      changed = true;
+    }
   }
   return changed ? new Uint8Array(await document.save()) : sourceBytes;
 }
@@ -280,7 +285,7 @@ async function createOcrWorker(language, onLog, fastTable) {
       break;
     } catch (error) {
       lastError = error;
-      console.warn(`[DaydayPDF:ocr] ${corePath} 초기화 실패`, error);
+      console.warn(`[anfyPDF:ocr] ${corePath} 초기화 실패`, error);
     }
   }
   if (!worker) throw lastError || new Error('OCR 엔진을 초기화할 수 없습니다');
@@ -541,7 +546,7 @@ export async function createSearchablePdf(sourceBytes, pages, { report = () => {
   for (let index = 0; index < ocrPages.length; index++) {
     const pageResult = ocrPages[index];
     const page = document.getPage(pageResult.index);
-    const fontName = page.node.newFontDictionary('DaydayOCR', font.ref);
+    const fontName = page.node.newFontDictionary('anfyOCR', font.ref);
     const operators = [pushGraphicsState()];
     for (const line of pageResult.lines) {
       if (!validBox(line.pdfBox)) continue;

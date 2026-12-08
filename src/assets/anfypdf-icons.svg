@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg">
-  <!-- SPDX-License-Identifier: GPL-3.0-only. Original DayDayPDF toolbar drawings. -->
+  <!-- SPDX-License-Identifier: GPL-3.0-only. Original anfyPDF toolbar drawings. -->
   <symbol id="arrow-down" viewBox="0 0 24 24"><path d="M12 4v16 M5.5 13.5 12 20l6.5-6.5"/></symbol>
   <symbol id="arrow-up" viewBox="0 0 24 24"><path d="M12 20V4 M5.5 10.5 12 4l6.5 6.5"/></symbol>
   <symbol id="arrows-alt-h" viewBox="0 0 24 24"><path d="M2.5 12h19 M7 7.5 2.5 12 7 16.5 M17 7.5l4.5 4.5-4.5 4.5"/></symbol>

@@ -45,6 +45,8 @@ public sealed class TabSession : INotifyPropertyChanged
     public string? TemporaryPrintPath { get; private set; }
     public bool IsTemporaryPrint => TemporaryPrintPath is not null;
     public bool ViewReady { get; internal set; }
+    internal TaskCompletionSource<bool>? StagedFrame { get; set; }
+    internal TaskCompletionSource<bool>? BlankPresentation { get; set; }
     public bool DocumentSent { get; internal set; }
     internal bool IsReadingDocument { get; set; }
     internal string? PrintOpenRequestId { get; set; }
@@ -55,6 +57,8 @@ public sealed class TabSession : INotifyPropertyChanged
     internal Task? ReloadTask { get; set; }
     public bool PasteClipboardOnReady { get; internal set; }
     public bool RestoreFromAutosave { get; internal set; }
+    public bool IsRecoveryCopy { get; internal set; }
+    public string DisplayTitle => IsRecoveryCopy ? $"[복구] {Title}" : Title;
     public bool RestoreFallbackTried { get; internal set; }
     public string? PendingClipboardTitle { get; internal set; }
     public long LastViewedTimestamp { get; internal set; }
@@ -86,6 +90,7 @@ public sealed class TabSession : INotifyPropertyChanged
             if (_title == next) return;
             _title = next;
             OnPropertyChanged();
+            OnPropertyChanged(nameof(DisplayTitle));
             OnPropertyChanged(nameof(TabToolTip));
         }
     }
@@ -189,6 +194,10 @@ public sealed class TabSession : INotifyPropertyChanged
         PrintJob = null;
         CoreWebView2Controller? controller = Controller;
         Controller = null;
+        StagedFrame?.TrySetResult(false);
+        StagedFrame = null;
+        BlankPresentation?.TrySetResult(false);
+        BlankPresentation = null;
         ViewReady = false;
         DocumentSent = false;
         IsUnloaded = true;

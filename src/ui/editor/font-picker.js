@@ -245,7 +245,7 @@ export function createFontPicker({
   }, true);
   documentObject.addEventListener('keydown', event => { if (event.key === 'Escape' && !panel.hidden) close(); });
   windowObject.addEventListener('resize', () => { if (activeControl) position(activeControl); });
-  windowObject.addEventListener('daydaypdf:languagechange', () => {
+  windowObject.addEventListener('anfypdf:languagechange', () => {
     controls.forEach(syncControl);
     if (!panel.hidden) { setCategoryOptions(); render(); }
   });

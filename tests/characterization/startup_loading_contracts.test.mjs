@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
-import { waitForStartupContentReady } from '../../src/core/startup-guard.js';
+import { createStartupReveal, waitForStartupContentReady } from '../../src/core/startup-guard.js';
 
 function createScheduler() {
   const frames = [];
@@ -100,6 +100,42 @@ test('an empty render queue becomes startup-ready only after the settle delay', 
   await ready;
 });
 
+test('desktop launch holds the splash until a committed page survives two frames', () => {
+  let next = 0, shown = 0, painted = false;
+  const frames = new Map();
+  const reveal = createStartupReveal({
+    requestFrame: cb => { frames.set(++next, cb); return next; },
+    cancelFrame: id => frames.delete(id),
+    reveal: () => shown++,
+  });
+  function tick() {
+    const [id, cb] = frames.entries().next().value;
+    frames.delete(id); cb();
+  }
+  reveal(() => painted);
+  tick(); tick();
+  painted = true; tick();
+  painted = false; tick();
+  assert.equal(shown, 0);
+  painted = true; tick(); tick();
+  assert.equal(shown, 1);
+  reveal(null);
+  assert.equal(shown, 1);
+});
+
+test('an open error releases the splash even when the WebView is parked', () => {
+  let shown = 0, canceled = 0;
+  const reveal = createStartupReveal({
+    requestFrame: () => 41,
+    cancelFrame: id => { assert.equal(id, 41); canceled++; },
+    reveal: () => shown++,
+  });
+  reveal(() => false);
+  reveal(null);
+  assert.equal(canceled, 1);
+  assert.equal(shown, 1);
+});
+
 test('PC loading UI keeps the normal top-right close affordance and never hides the active controller', async () => {
   const [template, shellCss, main, xaml, host] = await Promise.all([
     readFile(new URL('../../src/PDF편집기.template.html', import.meta.url), 'utf8'),
@@ -111,7 +147,7 @@ test('PC loading UI keeps the normal top-right close affordance and never hides 
 
   assert.doesNotMatch(template + shellCss, /appBootExit/);
   assert.match(main, /setTimeout\(\(\) => bootSplash\?\.classList\.add\('showProgress'\), 2000\)/);
-  assert.match(main, /bootFadeDeadline = setTimeout\(finishBootSplash, 800\);\s*requestAnimationFrame/);
+  assert.match(main, /document\.documentElement\.removeAttribute\('data-booting'\)/);
   assert.match(main, /type: 'startup-error'/);
   assert.match(xaml,
     /x:Name="StartupLoadingCloseButton"[\s\S]{0,400}Content="&#xE8BB;"[\s\S]{0,240}CloseCaptionButtonStyle/);
@@ -130,7 +166,7 @@ test('both native loading screens use the same product name as the editor splash
   const [xaml, host, svg] = await Promise.all([
     readFile(new URL('../../windows/PdfEditor.Preview/MainWindow.xaml', import.meta.url), 'utf8'),
     readFile(new URL('../../windows/PdfEditor.Preview/MainWindow.xaml.cs', import.meta.url), 'utf8'),
-    readFile(new URL('../../src/assets/daydaypdf-wordmark.svg', import.meta.url), 'utf8'),
+    readFile(new URL('../../src/assets/anfypdf-wordmark.svg', import.meta.url), 'utf8'),
   ]);
   const name = /const string ProductName = "([^"]+)"/.exec(host)?.[1];
   assert.ok(name);

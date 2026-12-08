@@ -44,11 +44,11 @@ html=html.replace('mountEditorControllers();',`window.toolbarTest={seed(){editor
  if(!pc){
  for(const width of mobile?[390,320]:[1280]){
  await p.setViewportSize({width,height:mobile?844:900});
- for(const language of ['ko','en']){await p.evaluate(language=>DaydayPDFI18n.setLanguage(language),language);
+ for(const language of ['ko','en']){await p.evaluate(language=>anfyPDFI18n.setLanguage(language),language);
  for(const mode of ['icons','labels'])for(const size of ['small','medium','large']){
  await p.locator('#btnSettings').click();await p.locator('input[name=toolbarDisplay][value='+mode+']').check();await p.locator('input[name=toolbarSize][value='+size+']').check();await p.locator('#setCancel').click();
  await p.locator('#btnSettings').evaluate(e=>e.scrollIntoView({inline:'end',block:'nearest'}));
- const m=await p.evaluate(()=>{const a=document.querySelector('#toolbar [data-language-toggle]'),b=document.getElementById('btnSettings'),r=a.getBoundingClientRect(),s=b.getBoundingClientRect(),code=a.querySelector('.dayday-language-code');return{height:r.height,other:s.height,gap:s.left-r.right,rowGap:parseFloat(getComputedStyle(a.parentElement).gap),codeSize:parseFloat(getComputedStyle(code).fontSize),label:getComputedStyle(a.querySelector('.lbl')).display,center:r.y+r.height/2-(s.y+s.height/2)}});
+ const m=await p.evaluate(()=>{const a=document.querySelector('#toolbar [data-language-toggle]'),b=document.getElementById('btnSettings'),r=a.getBoundingClientRect(),s=b.getBoundingClientRect(),code=a.querySelector('.anfypdf-language-code');return{height:r.height,other:s.height,gap:s.left-r.right,rowGap:parseFloat(getComputedStyle(a.parentElement).gap),codeSize:parseFloat(getComputedStyle(code).fontSize),label:getComputedStyle(a.querySelector('.lbl')).display,center:r.y+r.height/2-(s.y+s.height/2)}});
  assert.equal(m.height,m.other,JSON.stringify({width,mode,size,m}));assert.ok(Math.abs(m.center)<1);assert.ok(Math.abs(m.gap-m.rowGap)<1,'language spacing '+JSON.stringify(m));assert.equal(m.codeSize,{small:11,medium:13,large:15}[size]);assert.equal(m.label==='none',mode==='icons');
  if(size==='large'&&language==='ko')await p.locator('#toolbar').screenshot({path:out+'/'+label+'-'+width+'-'+mode+'.png'});
  }

@@ -29,7 +29,7 @@ import {
   clampStrokeWidth, clonePage, remapTransferPageDto, sanitizeTextObject,
   toAutosaveDocumentDto, toDetachedDocumentDto,
 } from './core/compatibility.js';
-import { waitForStartupContentReady } from './core/startup-guard.js';
+import { createStartupReveal, waitForStartupContentReady } from './core/startup-guard.js';
 import { createEditorTutorial } from './ui/editor/tutorial.js';
 import { createToolbarDisplayController } from './ui/editor/toolbar-display.js';
 import {
@@ -127,7 +127,7 @@ import { readPcFonts, pcWritingFonts, sfntFace, embeddingFlags, pcFontWorkerSour
 import { createFontPicker } from './ui/editor/font-picker.js';
 
 export async function mountEditorApp({ mode = 'desktop-view' } = {}) {
-if (mode !== 'desktop-view' || !window.chrome?.webview) throw new Error('DayDayPDF requires its Windows host.');
+if (mode !== 'desktop-view' || !window.chrome?.webview) throw new Error('anfyPDF requires its Windows host.');
 const desktopViewMode = true;
 const desktopHost = createDesktopHostAdapter({ windowObject: window, mode });
 const desktopOutput = createDesktopOutputAdapter(desktopHost);
@@ -148,7 +148,7 @@ const browserFiles = createBrowserFileAdapter({
 const windowTransfer = createWindowTransferAdapter(window);
 const windowPeers = createWindowPeerAdapter(window);
 
-const pcFontBase = desktopViewMode ? 'https://pc-fonts.daydaypdf.invalid/_pcfonts/' : null;
+const pcFontBase = desktopViewMode ? 'https://pc-fonts.anfypdf.invalid/_pcfonts/' : null;
 const [installedFaces, pdfjsReader] = await Promise.all([readPcFonts(pcFontBase, fetch), createPdfJsReader({
   version: PDFJS_VERSION,
   cdnBase: PDFJS_CDN_BASE,
@@ -368,7 +368,7 @@ function setWindowsAccessPolicy(input) {
 
 let startupMode = settings.get('startupMode') ||
   (settings.get('autosave') === '0' ? 'blank' : 'resume');
-let autosaveEnabled = startupMode === 'resume';
+let autosaveEnabled = desktopViewMode || startupMode === 'resume';
 let thumbW = +(settings.get('thumbW') || THUMB_DISPLAY_MAX);
 thumbW = Math.min(THUMB_DISPLAY_MAX, Math.max(THUMB_DISPLAY_MIN, thumbW));
 document.documentElement.style.setProperty('--thumbw', thumbW + 'px');
@@ -450,6 +450,11 @@ const comboMatch = (e, c, physicalKey = false) =>
 const domRefs = createDomRefs(document, EDITOR_DOM_IDS);
 const $ = id => domRefs.get(id);
 const viewer = $('viewer'), sidebar = $('sidebar');
+const requestBootReveal = createStartupReveal({
+  requestFrame: callback => requestAnimationFrame(callback),
+  cancelFrame: id => cancelAnimationFrame(id),
+  reveal: () => window.dispatchEvent(new Event('pdf-editor-dismiss-boot-splash')),
+});
 const fontPickerController = createFontPicker({
   catalog: fontCatalog,
   fonts: FONTS,
@@ -530,14 +535,14 @@ function copyCurrentSelection(cut) {
 
 const escHtml = s => String(s).replace(/[&<>"']/g,
   c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const uiText = value => window.DaydayPDFI18n && window.DaydayPDFI18n.language !== 'ko'
-  ? window.DaydayPDFI18n.t(String(value))
+const uiText = value => window.anfyPDFI18n && window.anfyPDFI18n.language !== 'ko'
+  ? window.anfyPDFI18n.t(String(value))
   : String(value);
-const setUiText = (element, value) => window.DaydayPDFI18n?.setText
-  ? window.DaydayPDFI18n.setText(element, value)
+const setUiText = (element, value) => window.anfyPDFI18n?.setText
+  ? window.anfyPDFI18n.setText(element, value)
   : (element.textContent = uiText(value));
-const setUiAttribute = (element, name, value) => window.DaydayPDFI18n?.setAttribute
-  ? window.DaydayPDFI18n.setAttribute(element, name, value)
+const setUiAttribute = (element, name, value) => window.anfyPDFI18n?.setAttribute
+  ? window.anfyPDFI18n.setAttribute(element, name, value)
   : element.setAttribute(name, uiText(value));
 function toast(msg, ms = 2200) {
   const t = $('toast'); setUiText(t, msg); t.classList.add('show');
@@ -2335,7 +2340,13 @@ const pageRenderer = createPageRenderer({
   repositionSearchHits: wrap => repositionSearchHits(wrap),
   enqueue: wrap => enqueueRender(wrap),
   getDevicePixelRatio: () => window.devicePixelRatio,
-  reportError: error => console.error(error),
+  reportError: (error, wrap) => {
+    console.error(error);
+    if (document.getElementById('appBootSplash') && +wrap?.dataset.k === editorStore.currentPage) {
+      requestBootReveal(null);
+      toast('페이지 표시 실패: ' + (error.message || error), 4000);
+    }
+  },
 });
 async function renderPageCanvas(wrap) {
   if (printPreparing || rasterPreparing) return;
@@ -2414,7 +2425,7 @@ const rasterOutput = createRasterOutputFeature({
   drawObjects: drawOutputObjects,
   prepareImages: async page => {
     outputOverlayRenderer.clearImageCache();
-    await outputOverlayRenderer.prepareImages(page);
+    await outputOverlayRenderer.prepareImages({ texts: page.texts.filter(object => !isOutputFragment(object)) });
     for (const object of page.texts || []) if (object.text)
       await ensureScreenFont(object.font || 'spoqa', !!object.bold, { characters: object.text });
   },
@@ -4613,7 +4624,7 @@ function syncMixedSelectionUi() {
     label = document.createElement('span'); label.className = 'mixedSelectionCount';
     bar.prepend(label);
   }
-  label.textContent = window.DaydayPDFI18n?.language === 'en' ? `${count} selected` : `${count}개 선택`;
+  label.textContent = window.anfyPDFI18n?.language === 'en' ? `${count} selected` : `${count}개 선택`;
   positionTextBar();
 }
 async function origPickHit(k, hit, additive) {
@@ -9058,7 +9069,7 @@ async function exportSelectedPages(fmt, signal) {
     try {
       const rs = await makeRasterSource(idxs, { signal });
       if (editorStore.activeDocument !== targetDoc || editorStore.pages !== targetPages) {
-        try { rs.doc.destroy(); } catch {}
+        try { await rs.doc.loadingTask.destroy(); } catch {}
         throw new Error('작업 중 문서가 변경되어 결과를 적용하지 않았습니다');
       }
       const sourceId = ++srcSeq;
@@ -9361,10 +9372,15 @@ $('setRecOpen').onclick = () => {
 $('setStartupMode').value = startupMode;
 $('setStartupMode').addEventListener('change', async () => {
   startupMode = $('setStartupMode').value;
-  autosaveEnabled = startupMode === 'resume';
+  autosaveEnabled = desktopViewMode || startupMode === 'resume';
   settings.set('startupMode', startupMode);
   settings.set('autosave', autosaveEnabled ? '1' : '0');
-  desktopHost.send({ type: 'recovery-policy', apiVersion: 4, enabled: autosaveEnabled });
+  desktopHost.send({ type: 'recovery-policy', apiVersion: 4, enabled: startupMode === 'resume' });
+  if (desktopViewMode) {
+    scheduleAutosave();
+    toast(startupMode === 'blank' ? '다음 실행은 빈 화면으로 시작합니다' : '다음 실행 때 저장된 PDF를 다시 엽니다', 3000);
+    return;
+  }
   if (startupMode === 'blank') {
     clearTimeout(autosaveTimer);
     autosavePending = false;
@@ -9389,7 +9405,7 @@ $('setUpdateCheck').onclick = () => {
 };
 let latestUpdateState;
 $('stUpdate').onclick = openSettingsDialog;
-window.addEventListener('daydaypdf:languagechange', () => {
+window.addEventListener('anfypdf:languagechange', () => {
   if (latestUpdateState) showUpdateState(latestUpdateState);
 });
 function showUpdateState(state) {
@@ -9398,7 +9414,7 @@ function showUpdateState(state) {
   const percent = state.totalBytes > 0 ? Math.min(100, Math.floor(100 * state.receivedBytes / state.totalBytes)) : 0;
   const messages = { off: '자동 업데이트 꺼짐', checking: '새 버전 확인 중…', downloading: '설치 파일 다운로드 중…',
     current: '사용 가능한 새 버전이 없습니다.', available: '새 버전이 있습니다.',
-    ready: state.enabled ? '다운로드 완료 · 앱을 닫으면 설치합니다.' : '설치할 준비가 되었습니다.',
+    ready: state.enabled ? '다운로드 완료 · 앱을 닫으면 설치 후 다시 열립니다.' : '설치할 준비가 되었습니다.',
     verifying: '설치 파일 확인 중…', 'download-failed': '업데이트 파일을 받거나 확인하지 못했습니다. 다시 시도하세요.',
     installing: '설치 중…', failed: '업데이트를 확인하지 못했습니다. 다시 시도하세요.',
     'install-failed': '설치를 시작하지 못했습니다. 업데이트를 다시 확인하세요.' };
@@ -9932,15 +9948,18 @@ async function paintObjectClip(object, pixelsW, pixelsH, region = [0,0,1,1]) {
   return canvas;
 }
 
+function isOutputFragment(object) {
+  return object.clipOpaque && sources.has(object.clipSrc) && object.fw && object.fh;
+}
+
 async function drawOutputObjects(page, canvas, pageWidth) {
-  const isClip = object => object.clipOpaque && sources.has(object.clipSrc) && object.fw && object.fh;
-  if (!page.texts.some(isClip)) {
+  if (!page.texts.some(isOutputFragment)) {
     outputOverlayRenderer.drawObjects(page, canvas, pageWidth);
     return;
   }
   for (const object of page.texts) {
     const layer = { texts: [object] };
-    if (!isClip(object)) {
+    if (!isOutputFragment(object)) {
       outputOverlayRenderer.drawObjects(layer, canvas, pageWidth);
       continue;
     }
@@ -10239,9 +10258,13 @@ window.addEventListener('pointermove', e => {
 });
 
 async function withImageDuplicatePage(page, paint) {
-  if (!page.texts.some(object => object.type === 'img')) return paint(page);
+  const images = page.texts.filter(object => object.type === 'img');
+  if (!images.length) return paint(page);
   const original = page.src && !page.blank ? await sources.get(page.src).doc.getPage(page.idx + 1) : null;
   const annotations = original ? await original.getAnnotations({ intent:'display' }) : [];
+  const hasVectorClip = images.some(object => !object.clipOpaque && sources.has(object.clipSrc));
+  const needsAppearance = annotations.some(a => a.subtype === 'Widget' || (!a.hasAppearance && a.subtype !== 'Link' && a.subtype !== 'Popup'));
+  if (!hasVectorClip && !needsAppearance) return paint(page);
   const bytes = await composedPageBytes(page, original, annotations);
   return withRegionSource(bytes, src => paint({ src, idx:0, rot:0, texts:[] }));
 }
@@ -10261,12 +10284,12 @@ async function makeRasterSource(idxs, { openDocument = true, signal } = {}) {
     const list = idxs.map(index => clonePage(editorStore.pages[index]));
     const { bytes, limited } = await rasterOutput.buildPdf(list, {
       scale: requestedScale, type: dupMime, quality: +dupQ, signal,
-      supersample: true, withPage: withImageDuplicatePage,
+      withPage: withImageDuplicatePage,
       onProgress: (done, total) => spin(true, uiText('이미지 형식으로 내보내는 중...') + ' ' + done + ' / ' + total),
     });
     signal.throwIfAborted();
     const doc = openDocument ? await openPdfDocument(bytes.slice()).promise : null;
-    if (signal.aborted) { await doc?.destroy(); signal.throwIfAborted(); }
+    if (signal.aborted) { await doc?.loadingTask.destroy(); signal.throwIfAborted(); }
     return { bytes, doc, limited,
       qualityLabel: Math.round(requestedScale * 72) + ' DPI ' + (dupMime === 'image/png' ? 'PNG' : 'JPG') };
   } finally {
@@ -10288,7 +10311,7 @@ async function duplicateAsImage(idxs, signal) {
     const snap = makeSnap();
     const rs = await makeRasterSource(idxs, { signal });
     if (editorStore.activeDocument !== targetDoc || editorStore.pages !== targetPages) {
-      try { rs.doc.destroy(); } catch {}
+      try { await rs.doc.loadingTask.destroy(); } catch {}
       throw new Error('작업 중 문서가 변경되어 결과를 적용하지 않았습니다');
     }
     const sourceId = ++srcSeq;
@@ -11573,7 +11596,8 @@ function origOcrCanvas(width, height) {
 }
 function origOcrMetadata(page) {
   try {
-    const value = page.node.get(pdfLib.raw.PDFName.of('DaydayPDFOCRVisualEdits'))?.decodeText();
+    const { PDFName } = pdfLib.raw;
+    const value = (page.node.get(PDFName.of('anfyPDFOCRVisualEdits')) ?? page.node.get(PDFName.of('DaydayPDFOCRVisualEdits')))?.decodeText();
     if (!value || value.length > 200000) return [];
     const list = JSON.parse(value);
     return Array.isArray(list) ? list.filter(entry => typeof entry.text === 'string' && entry.text.length <= 1000 &&
@@ -11704,7 +11728,7 @@ async function origApplyOcrText(k, hit, newText, style = {}, prepared = null) {
         const baseline = ocrRasterPoint(model.frame, l, b - descent * model.frame.scale);
         const width = font.widthOfTextAtSize(newText, size);
         const sx = (r - l) / model.frame.scale / width;
-        const name = page.node.newFontDictionary('DaydayOCREdit', font.ref), L = pdfLib.raw;
+        const name = page.node.newFontDictionary('anfyOCREdit', font.ref), L = pdfLib.raw;
         page.pushOperators(L.pushGraphicsState(), L.beginText(), L.setTextRenderingMode(L.TextRenderingMode.Invisible),
           L.setFontAndSize(name, size), L.setTextMatrix(model.frame.ux * sx, model.frame.uy * sx,
             -model.frame.uy, model.frame.ux, baseline[0], baseline[1]), L.showText(font.encodeText(newText)), L.endText(), L.popGraphicsState());
@@ -11714,7 +11738,8 @@ async function origApplyOcrText(k, hit, newText, style = {}, prepared = null) {
       Math.hypot(entry.frame.origin[0] - model.frame.origin[0], entry.frame.origin[1] - model.frame.origin[1]) > 2);
     if (newText) records.push({ text: newText, frame: model.frame, glyphs: patch.glyphs,
       font: model.match.key, weight: model.match.weight });
-    page.node.set(pdfLib.raw.PDFName.of('DaydayPDFOCRVisualEdits'), pdfLib.raw.PDFHexString.fromText(JSON.stringify(records.slice(-50))));
+    page.node.delete(pdfLib.raw.PDFName.of('DaydayPDFOCRVisualEdits'));
+    page.node.set(pdfLib.raw.PDFName.of('anfyPDFOCRVisualEdits'), pdfLib.raw.PDFHexString.fromText(JSON.stringify(records.slice(-50))));
     const bytes = await out.save({ useObjectStreams: false });
     if (!unchanged()) return false;
     const pdfDocument = await openPdfDocument(bytes.slice()).promise;
@@ -12041,6 +12066,7 @@ async function origOcrVisualOperation(k, idxs, matrix, msg, commit = null) {
         height: model.frame.height / model.frame.scale, rotate: degrees(Math.atan2(model.frame.uy, model.frame.ux) * 180 / Math.PI) });
       page.pushOperators(L.popGraphicsState());
     }
+    page.node.delete(L.PDFName.of('anfyPDFOCRVisualEdits'));
     page.node.delete(L.PDFName.of('DaydayPDFOCRVisualEdits'));
     const bytes = await output.save({ useObjectStreams: false });
     if (!unchanged()) return false;
@@ -13174,6 +13200,12 @@ async function receiveDetachedDocument(token) {
   }
 }
 
+function hasPaintedStartupPage() {
+  const page = document.getElementById('pg' + editorStore.currentPage);
+  return !!(viewer.getElementsByClassName('firstRead')[0]?.dataset.painted ||
+    page?.dataset.rendered || page?.querySelector('.openingPreview'));
+}
+
 function waitForStartupContentPaint() {
   return waitForStartupContentReady({
     hasActiveContent: () => !!editorStore.activeDocument && editorStore.pages.length > 0,
@@ -13576,7 +13608,12 @@ function handleDesktopHostCommand(message) {
     syncThemeOpts();
   }
   else if (message.cmd === 'dismiss-boot-splash') {
-    window.dispatchEvent(new Event('pdf-editor-dismiss-boot-splash'));
+    const wait = !message.failed && (message.waitForPage || editorStore.pages.length > 0);
+    requestBootReveal(wait ? hasPaintedStartupPage : null);
+  }
+  else if (message.cmd === 'confirm-tab-frame') {
+    requestAnimationFrame(() => requestAnimationFrame(() =>
+      desktopHost.send({ type: 'tab-frame-ready', apiVersion: 4 })));
   }
   else if (message.cmd === 'set-window-resize-enabled') {
     document.documentElement.dataset.windowResizeEnabled = message.enabled ? 'true' : 'false';
@@ -14082,7 +14119,7 @@ function disposeEditorControllers() {
 
 mountEditorControllers();
 if (desktopViewMode) {
-  desktopHost.send({ type: 'recovery-policy', apiVersion: 4, enabled: autosaveEnabled });
+  desktopHost.send({ type: 'recovery-policy', apiVersion: 4, enabled: startupMode === 'resume' });
   Promise.resolve(window.pdfEditorStartupPromise).catch(() => {}).finally(() => {
     desktopHost.send({ type: 'view-ready', apiVersion: 4 });
     publishDesktopDocumentState();

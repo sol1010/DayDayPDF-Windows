@@ -8,7 +8,8 @@ internal sealed record DesktopRecoveryTab(
     Guid Id,
     string Title,
     string? DocPath,
-    bool Active);
+    bool Active,
+    bool ReopenFromFile = false);
 
 internal static class DesktopRecoveryStore
 {
@@ -45,9 +46,9 @@ internal static class DesktopRecoveryStore
         {
             RecoveryManifest? manifest = ReadManifest();
             _enabled = manifest?.Enabled ?? true;
-            if (!_enabled.Value || manifest?.Version != SchemaVersion) return Array.Empty<DesktopRecoveryTab>();
+            if (manifest?.Version != SchemaVersion) return Array.Empty<DesktopRecoveryTab>();
             return manifest.Tabs
-                .Where(tab => tab.Id != Guid.Empty)
+                .Where(tab => tab.Id != Guid.Empty && (_enabled.Value || !tab.ReopenFromFile))
                 .GroupBy(tab => tab.Id)
                 .Select(group => group.First())
                 .ToArray();
@@ -59,10 +60,9 @@ internal static class DesktopRecoveryStore
         lock (Sync)
         {
             _enabled ??= ReadManifest()?.Enabled ?? true;
-            if (!_enabled.Value) return;
             WriteManifest(new RecoveryManifest(
                 SchemaVersion,
-                true,
+                _enabled.Value,
                 tabs.Where(tab => tab.Id != Guid.Empty).ToArray()));
         }
     }
@@ -78,7 +78,7 @@ internal static class DesktopRecoveryStore
             {
                 Version = SchemaVersion,
                 Enabled = enabled,
-                Tabs = enabled ? current.Tabs : Array.Empty<DesktopRecoveryTab>()
+                Tabs = enabled ? current.Tabs : current.Tabs.Where(tab => !tab.ReopenFromFile).ToArray()
             });
         }
     }

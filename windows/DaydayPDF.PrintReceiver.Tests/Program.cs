@@ -8,7 +8,7 @@ namespace DaydayPDF.Printing
     {
         internal static string UserKey => Environment.GetEnvironmentVariable("DAYDAY_RECEIVER_TEST")!;
         internal static string Root => Path.Combine(Path.GetTempPath(), UserKey);
-        internal static string LegacyRoot => Path.Combine(Root, "documents");
+        internal static string DataRoot => Root;
     }
 }
 

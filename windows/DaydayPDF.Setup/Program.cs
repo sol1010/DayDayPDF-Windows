@@ -14,15 +14,17 @@ namespace DaydayPDF.Setup;
 internal static class Program
 {
     private const string Product = "anfyPDF";
-    private const string InstallFolder = "DaydayPDF";
+    private static readonly string Programs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs");
+    private static readonly LegacyInstallation Legacy = new(Programs);
     private const string UninstallKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\DaydayPDF";
     private const string ProgId = "DaydayPDF.Document";
-    private static readonly string InstallRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", InstallFolder);
-    private static readonly string Executable = Path.Combine(InstallRoot, "DaydayPDF.exe");
-    private static readonly string SetupPath = Path.Combine(InstallRoot, "DaydayPDF.Setup.exe");
-    private static readonly string ReceiverPath = Path.Combine(InstallRoot, "DaydayPDF.PrintReceiver.exe");
+    private const string EditorApplication = @"SOFTWARE\Classes\Applications\anfyPDF.exe";
+    private static readonly string InstallRoot = Path.Combine(Programs, Product);
+    private static readonly string Executable = Path.Combine(InstallRoot, "anfyPDF.exe");
+    private static readonly string SetupPath = Path.Combine(InstallRoot, "anfyPDF.Setup.exe");
+    private static readonly string ReceiverPath = Path.Combine(InstallRoot, "anfyPDF.PrintReceiver.exe");
     private static readonly string PdfIconPath = Path.Combine(InstallRoot, "pdf.ico");
-    private static readonly string Marker = Path.Combine(InstallRoot, "installed-by-daydaypdf.txt");
+    private static readonly string Marker = Path.Combine(InstallRoot, "installed-by-anfypdf.txt");
     private static readonly string Version = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "Preview";
 
     private static bool IsLegacyQueue(PrintQueue queue)
@@ -35,6 +37,22 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        if (args is ["--repair-pdf-menu"])
+        {
+            try
+            {
+                using var setupLock = AcquireSetupLock();
+                RequireOwnedDirectory();
+                if (!File.Exists(Marker) || !File.Exists(Executable)) return 1;
+                RegisterPdfHandler();
+                return 0;
+            }
+            catch (Exception error)
+            {
+                File.WriteAllText(Path.Combine(Path.GetTempPath(), "anfyPDF-setup-error.txt"), error.Message);
+                return 1;
+            }
+        }
         if (args is [NativePortMonitor.Register] or [NativePortMonitor.Remove] or ["--update-port"])
         {
             try
@@ -52,7 +70,7 @@ internal static class Program
             }
             catch (Exception error)
             {
-                File.WriteAllText(Path.Combine(Path.GetTempPath(), "DaydayPDF-setup-error.txt"), error.ToString());
+                File.WriteAllText(Path.Combine(Path.GetTempPath(), "anfyPDF-setup-error.txt"), error.ToString());
                 return error is System.ComponentModel.Win32Exception w && w.NativeErrorCode != 0 ? w.NativeErrorCode : 1;
             }
         }
@@ -61,6 +79,8 @@ internal static class Program
             bool manual = args[0] == "--manual-after-exit";
             try
             {
+                string? installed = File.Exists(Marker) && File.Exists(Executable) ? Executable : Legacy.Owned && File.Exists(Legacy.Editor) ? Legacy.Editor : null;
+                if (installed is null) return 0;
                 Process? editor;
                 try { editor = Process.GetProcessById(parent); } catch (ArgumentException) { editor = null; }
                 using (editor)
@@ -68,24 +88,34 @@ internal static class Program
                     try
                     {
                         if (editor is not null && !editor.HasExited &&
-                            (!string.Equals(editor.MainModule?.FileName, Executable, StringComparison.OrdinalIgnoreCase) || !editor.WaitForExit(60000))) return 1;
+                            (!string.Equals(editor.MainModule?.FileName, installed, StringComparison.OrdinalIgnoreCase) || !editor.WaitForExit(60000))) return 1;
                     }
                     catch (InvalidOperationException) when (editor?.HasExited == true) { }
                     catch (System.ComponentModel.Win32Exception) when (editor?.HasExited == true) { }
                 }
                 if (!manual && !Equals(Registry.GetValue(@"HKEY_CURRENT_USER\Software\DaydayPDF\Updates", "Automatic", 0), 1)) return 0;
-                if (!File.Exists(Marker) || !File.Exists(Executable)) return 0;
-                if (new System.Version(FileVersionInfo.GetVersionInfo(Executable).FileVersion!) >= typeof(Program).Assembly.GetName().Version!) return 0;
+                if (new System.Version(FileVersionInfo.GetVersionInfo(installed).FileVersion!) >= typeof(Program).Assembly.GetName().Version!) return 0;
                 ShowUpdateProgress();
                 if (!manual) RecordAutoInstall("LastAutoInstalledVersion");
-                if (manual) Process.Start(new ProcessStartInfo(Executable) { UseShellExecute = false })?.Dispose();
-                return 0;
             }
             catch (Exception error)
             {
                 if (!manual) RecordAutoInstall("LastAutoFailedVersion");
-                File.WriteAllText(Path.Combine(Path.GetTempPath(), "DaydayPDF-setup-error.txt"), error.Message);
+                File.WriteAllText(Path.Combine(Path.GetTempPath(), "anfyPDF-setup-error.txt"), error.Message);
                 if (manual) MessageBox.Show("업데이트를 완료하지 못했습니다.\n" + error.Message, Product, MessageBoxButton.OK, MessageBoxImage.Warning);
+                return 1;
+            }
+            try
+            {
+                using var editor = Process.Start(new ProcessStartInfo(Executable) { UseShellExecute = false, WorkingDirectory = InstallRoot })
+                    ?? throw new IOException("편집기 프로세스를 시작할 수 없습니다.");
+                return 0;
+            }
+            catch (Exception error)
+            {
+                File.WriteAllText(Path.Combine(Path.GetTempPath(), "anfyPDF-setup-error.txt"), error.Message);
+                MessageBox.Show("업데이트를 설치했습니다. 편집기를 다시 열지 못했습니다.\n" + error.Message,
+                    Product, MessageBoxButton.OK, MessageBoxImage.Warning);
                 return 1;
             }
         }
@@ -93,7 +123,7 @@ internal static class Program
         if (args.Contains("--silent"))
         {
             try { if (uninstall) Uninstall(); else Install(); return 0; }
-            catch (Exception error) { File.WriteAllText(Path.Combine(Path.GetTempPath(), "DaydayPDF-setup-error.txt"), error.ToString()); return 1; }
+            catch (Exception error) { File.WriteAllText(Path.Combine(Path.GetTempPath(), "anfyPDF-setup-error.txt"), error.ToString()); return 1; }
         }
         var app = new Application();
         var window = new Window { Title = Product + (uninstall ? " 제거" : " 설치"), Width = 510, Height = 335,
@@ -167,11 +197,11 @@ internal static class Program
 
     private static void RequireOwnedDirectory()
     {
-        string expected = Path.GetFullPath(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", InstallFolder));
+        string expected = Path.GetFullPath(Path.Combine(Programs, Product));
         if (!Path.GetFullPath(InstallRoot).Equals(expected, StringComparison.OrdinalIgnoreCase)) throw new IOException("설치 경로가 올바르지 않습니다.");
         if (Directory.Exists(InstallRoot) && new DirectoryInfo(InstallRoot).Attributes.HasFlag(FileAttributes.ReparsePoint)) throw new IOException("연결된 폴더에는 설치할 수 없습니다.");
         if (Directory.Exists(InstallRoot) && Directory.EnumerateFileSystemEntries(InstallRoot).Any() &&
-            (!File.Exists(Marker) || File.ReadAllText(Marker) != "DaydayPDF.Setup.v1"))
+            (!File.Exists(Marker) || File.ReadAllText(Marker) != "anfyPDF.Setup.v1"))
             throw new IOException("설치 폴더에 다른 파일이 있습니다. 기존 폴더를 확인하세요.");
     }
 
@@ -184,14 +214,14 @@ internal static class Program
         finally { payload.Position = 0; }
     }
 
-    private static bool ReceiverRunning()
+    private static bool ReceiverRunning(string path)
     {
-        var processes = Process.GetProcessesByName("DaydayPDF.PrintReceiver");
+        var processes = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(path));
         try { return processes.Length != 0; }
         finally { foreach (var process in processes) process.Dispose(); }
     }
 
-    private static string? PendingSetupWork(bool inspectJobs, bool preserveQueue, bool updateEditor)
+    private static string? PendingSetupWork(bool inspectJobs, bool preserveQueue, bool updateEditor, bool migrate)
     {
         if (inspectJobs)
         {
@@ -199,7 +229,7 @@ internal static class Program
             using var queues = server.GetPrintQueues();
             foreach (var queue in queues)
             {
-                if (!queue.Name.Equals(Product, StringComparison.OrdinalIgnoreCase) && !(queue.Name.Equals(InstallFolder, StringComparison.OrdinalIgnoreCase) && PrintInbox.IsDaydayPrinter(queue.Name, queue.QueueDriver.Name, queue.QueuePort.Name, queue.Comment)) && !IsLegacyQueue(queue)) continue;
+                if (!queue.Name.Equals(Product, StringComparison.OrdinalIgnoreCase) && !(queue.Name.Equals(LegacyInstallation.Name, StringComparison.OrdinalIgnoreCase) && PrintInbox.IsDaydayPrinter(queue.Name, queue.QueueDriver.Name, queue.QueuePort.Name, queue.Comment)) && !IsLegacyQueue(queue)) continue;
                 using var jobs = queue.GetPrintJobInfoCollection();
                 foreach (var job in jobs)
                 {
@@ -209,9 +239,10 @@ internal static class Program
                 }
             }
         }
-        if (updateEditor && File.Exists(Executable))
+        foreach (string path in migrate ? new[] { Executable, Legacy.Editor } : new[] { Executable })
         {
-            try { using var file = File.Open(Executable, FileMode.Open, FileAccess.ReadWrite, FileShare.None); }
+            if ((!updateEditor && path == Executable) || !File.Exists(path)) continue;
+            try { using var file = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None); }
             catch (IOException error) when ((error.HResult & 0xffff) is 32 or 33)
             { return "편집기를 사용 중입니다. 열린 PDF를 저장하고 anfyPDF를 종료해 주세요."; }
         }
@@ -228,26 +259,29 @@ internal static class Program
     {
         using var lockFile = AcquireSetupLock();
         RequireOwnedDirectory();
-        using Stream payload = Assembly.GetExecutingAssembly().GetManifestResourceStream("DaydayPDF.exe")
+        using Stream payload = Assembly.GetExecutingAssembly().GetManifestResourceStream("anfyPDF.exe")
             ?? throw new IOException("설치 파일에 PC 프로그램이 없습니다.");
-        using Stream pdfIcon = Assembly.GetExecutingAssembly().GetManifestResourceStream("DaydayPDF.pdf.ico")
+        using Stream pdfIcon = Assembly.GetExecutingAssembly().GetManifestResourceStream("anfyPDF.pdf.ico")
             ?? throw new IOException("PDF 파일 아이콘이 없습니다.");
         Directory.CreateDirectory(InstallRoot);
-        using Stream receiver = Assembly.GetExecutingAssembly().GetManifestResourceStream("DaydayPDF.PrintReceiver.exe")
+        using Stream receiver = Assembly.GetExecutingAssembly().GetManifestResourceStream("anfyPDF.PrintReceiver.exe")
             ?? throw new IOException("인쇄 수신기 파일이 없습니다.");
+        bool hadEditor = File.Exists(Executable), hadMarker = File.Exists(Marker);
         bool updateEditor = !InstalledMatches(Executable, payload), replacedEditor = false;
         bool updateReceiver = !InstalledMatches(ReceiverPath, receiver);
         bool configured = RunPrinterScript(false, checkOnly: true);
-        bool stopReceiver = false, replacedReceiver = false;
+        bool migrate = Legacy.Owned;
+        bool stopLegacy = false, stopReceiver = false, replacedReceiver = false;
         string? Pending()
         {
-            stopReceiver = updateReceiver && ReceiverRunning();
-            return PendingSetupWork(SetupPrintGate.NeedsQueueCheck(configured, stopReceiver), configured, updateEditor);
+            stopLegacy = migrate && File.Exists(Legacy.Receiver) && ReceiverRunning(Legacy.Receiver);
+            stopReceiver = updateReceiver && ReceiverRunning(ReceiverPath);
+            return PendingSetupWork(SetupPrintGate.NeedsQueueCheck(configured, stopReceiver || stopLegacy), configured, updateEditor, migrate);
         }
         var waitStatus = waitForPending ? report : null;
         SetupPrintGate.Wait(Pending, waitStatus, cancel);
-        string staging = Path.Combine(InstallRoot, "DaydayPDF.new");
-        string backup = Path.Combine(InstallRoot, "DaydayPDF.previous");
+        string staging = Path.Combine(InstallRoot, "anfyPDF.new");
+        string backup = Path.Combine(InstallRoot, "anfyPDF.previous");
         string receiverBackup = ReceiverPath + ".previous", receiverStaging = ReceiverPath + ".new";
         bool hadReceiver = File.Exists(ReceiverPath);
         string iconBackup = PdfIconPath + ".previous";
@@ -256,17 +290,19 @@ internal static class Program
         NativePortMonitor.Ensure(false);
         if (!configured) SetupPrintGate.Wait(Pending, waitStatus, cancel);
         cancel.ThrowIfCancellationRequested();
-        if (stopReceiver) StopReceiver();
+        if (stopReceiver) StopReceiver(ReceiverPath);
+        if (stopLegacy) StopReceiver(Legacy.Receiver);
         try
         {
             if (updateEditor)
             {
                 report?.Invoke("편집기 업데이트 중…");
                 using (var destination = new FileStream(staging, FileMode.Create, FileAccess.Write, FileShare.None)) payload.CopyTo(destination);
-                if (File.Exists(Executable)) { File.Replace(staging, Executable, backup, true); replacedEditor = true; }
+                if (hadEditor) File.Replace(staging, Executable, backup, true);
                 else File.Move(staging, Executable);
+                replacedEditor = true;
             }
-            File.WriteAllText(Marker, "DaydayPDF.Setup.v1");
+            File.WriteAllText(Marker, "anfyPDF.Setup.v1");
             if (updateReceiver)
             {
                 report?.Invoke("인쇄 수신기 업데이트 중…");
@@ -278,12 +314,12 @@ internal static class Program
             report?.Invoke("설치 마무리 중…");
             if (hadPdfIcon) File.Copy(PdfIconPath, iconBackup, true);
             using (var destination = File.Create(PdfIconPath)) pdfIcon.CopyTo(destination);
-            StartReceiver();
+            StartReceiver(ReceiverPath);
             string self = Environment.ProcessPath ?? throw new IOException("설치 프로그램 경로를 찾지 못했습니다.");
             if (!self.Equals(SetupPath, StringComparison.OrdinalIgnoreCase)) File.Copy(self, SetupPath, true);
-            RegisterApplication();
-            CreateShortcut();
             if (!configured) RunPrinterScript(false);
+            CreateShortcut();
+            RegisterApplication();
             File.Delete(backup);
             File.Delete(receiverBackup);
             File.Delete(iconBackup);
@@ -291,17 +327,28 @@ internal static class Program
         catch
         {
             if (replacedReceiver) {
-                StopReceiver();
+                StopReceiver(ReceiverPath);
                 if (hadReceiver) File.Move(receiverBackup, ReceiverPath, true);
                 else File.Delete(ReceiverPath);
             }
-            if (replacedEditor && File.Exists(backup)) File.Move(backup, Executable, true);
+            if (replacedEditor)
+            {
+                if (hadEditor && File.Exists(backup)) File.Move(backup, Executable, true);
+                else if (!hadEditor) File.Delete(Executable);
+            }
+            if (!hadMarker && !File.Exists(SetupPath)) File.Delete(Marker);
             if (File.Exists(iconBackup)) File.Move(iconBackup, PdfIconPath, true);
             else if (!hadPdfIcon) File.Delete(PdfIconPath);
-            if (stopReceiver && File.Exists(ReceiverPath)) StartReceiver();
+            if (stopReceiver && File.Exists(ReceiverPath)) StartReceiver(ReceiverPath);
+            else if (stopLegacy && File.Exists(Legacy.Receiver)) StartReceiver(Legacy.Receiver);
             throw;
         }
         finally { File.Delete(staging); File.Delete(receiverStaging); }
+        if (migrate)
+        {
+            try { Legacy.Retire(); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { System.Diagnostics.Trace.WriteLine(e.Message); }
+        }
     }
 
     private static void RegisterApplication()
@@ -313,22 +360,38 @@ internal static class Program
             key.SetValue("DisplayIcon", Executable); key.SetValue("UninstallString", $"\"{SetupPath}\" --uninstall");
             key.SetValue("NoModify", 1); key.SetValue("NoRepair", 1);
         }
+        RegisterPdfHandler();
+        using (var key = Registry.CurrentUser.CreateSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Run")) {
+            key.SetValue(Product + " Print Receiver", $"\"{ReceiverPath}\"");
+            if (Equals(key.GetValue("DaydayPDF Print Receiver"), $"\"{Legacy.Receiver}\"")) key.DeleteValue("DaydayPDF Print Receiver", false);
+        }
+    }
+
+    private static void RegisterPdfHandler()
+    {
         using (var key = Registry.CurrentUser.CreateSubKey(@"SOFTWARE\Classes\" + ProgId)) key.SetValue("", "PDF 문서");
         using (var key = Registry.CurrentUser.CreateSubKey(@"SOFTWARE\Classes\" + ProgId + @"\shell\open\command")) key.SetValue("", $"\"{Executable}\" \"%1\"");
         using (var key = Registry.CurrentUser.CreateSubKey(@"SOFTWARE\Classes\" + ProgId + @"\DefaultIcon")) key.SetValue("", $"\"{PdfIconPath}\",0");
+        string appIcon = Executable + ",0";
+        using (var key = Registry.CurrentUser.CreateSubKey(@"SOFTWARE\Classes\" + ProgId + @"\Application"))
+        { key.SetValue("ApplicationName", Product); key.SetValue("ApplicationIcon", appIcon); }
+        using (var key = Registry.CurrentUser.CreateSubKey(EditorApplication))
+        {
+            PdfOpenWith.SetEditorCommand(key, Executable);
+            key.DeleteValue("NoOpenWith", false);
+            using var types = key.CreateSubKey("SupportedTypes");
+            types.SetValue(".pdf", "");
+        }
         using (var key = Registry.CurrentUser.CreateSubKey(@"SOFTWARE\Classes\.pdf\OpenWithProgids")) key.SetValue(ProgId, Array.Empty<byte>(), RegistryValueKind.None);
         using (var key = Registry.CurrentUser.CreateSubKey(@"SOFTWARE\DaydayPDF\Capabilities"))
-        { key.SetValue("ApplicationName", Product); key.SetValue("ApplicationDescription", "PDF 편집 및 변환"); }
+        { key.SetValue("ApplicationName", Product); key.SetValue("ApplicationIcon", appIcon); key.SetValue("ApplicationDescription", "PDF 편집 및 변환"); }
         using (var key = Registry.CurrentUser.CreateSubKey(@"SOFTWARE\DaydayPDF\Capabilities\FileAssociations")) key.SetValue(".pdf", ProgId);
         using (var key = Registry.CurrentUser.CreateSubKey(@"SOFTWARE\RegisteredApplications")) {
             key.SetValue(Product, @"SOFTWARE\DaydayPDF\Capabilities");
-            if (Equals(key.GetValue(InstallFolder), @"SOFTWARE\DaydayPDF\Capabilities")) key.DeleteValue(InstallFolder, false);
+            if (Equals(key.GetValue(LegacyInstallation.Name), @"SOFTWARE\DaydayPDF\Capabilities")) key.DeleteValue(LegacyInstallation.Name, false);
         }
-        using (var key = Registry.CurrentUser.CreateSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Run")) {
-            key.SetValue(Product + " Print Receiver", $"\"{ReceiverPath}\"");
-            if (Equals(key.GetValue("DaydayPDF Print Receiver"), $"\"{ReceiverPath}\"")) key.DeleteValue("DaydayPDF Print Receiver", false);
-        }
-        SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);
+        PdfOpenWith.Clean(Registry.CurrentUser, Executable, Legacy.Editor);
+        SHChangeNotify(0x08000000, 0x1000, IntPtr.Zero, IntPtr.Zero);
     }
 
     private static string ShortcutPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), Product + ".lnk");
@@ -340,11 +403,11 @@ internal static class Program
             dynamic shortcut = shell.CreateShortcut(ShortcutPath);
             try { shortcut.TargetPath = Executable; shortcut.WorkingDirectory = InstallRoot; shortcut.IconLocation = Executable + ",0"; shortcut.Save(); }
             finally { Marshal.FinalReleaseComObject(shortcut); }
-            string previous = Path.Combine(Path.GetDirectoryName(ShortcutPath)!, InstallFolder + ".lnk");
+            string previous = Path.Combine(Path.GetDirectoryName(ShortcutPath)!, LegacyInstallation.Name + ".lnk");
             if (File.Exists(previous))
             {
                 dynamic old = shell.CreateShortcut(previous);
-                try { if (string.Equals((string)old.TargetPath, Executable, StringComparison.OrdinalIgnoreCase)) File.Delete(previous); }
+                try { if (string.Equals((string)old.TargetPath, Legacy.Editor, StringComparison.OrdinalIgnoreCase) || string.Equals((string)old.TargetPath, Executable, StringComparison.OrdinalIgnoreCase)) File.Delete(previous); }
                 finally { Marshal.FinalReleaseComObject(old); }
             }
         } finally { Marshal.FinalReleaseComObject(shell); }
@@ -358,12 +421,14 @@ internal static class Program
         if (File.Exists(Executable)) using (File.Open(Executable, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
         RunPrinterScript(true);
         NativePortMonitor.Ensure(true);
-        StopReceiver();
+        StopReceiver(ReceiverPath);
         File.Delete(ReceiverPath);
         File.Delete(PdfIconPath);
         File.Delete(Executable); File.Delete(ShortcutPath);
         Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false);
         Registry.CurrentUser.DeleteSubKeyTree(@"SOFTWARE\Classes\" + ProgId, false);
+        if (Equals(Registry.GetValue(@"HKEY_CURRENT_USER\" + EditorApplication + @"\shell\open\command", "", null), $"\"{Executable}\" \"%1\""))
+            Registry.CurrentUser.DeleteSubKeyTree(EditorApplication, false);
         Registry.CurrentUser.DeleteSubKeyTree(@"SOFTWARE\DaydayPDF\Capabilities", false);
         using (var key = Registry.CurrentUser.OpenSubKey(@"SOFTWARE\Classes\.pdf\OpenWithProgids", true)) key?.DeleteValue(ProgId, false);
         using (var key = Registry.CurrentUser.OpenSubKey(@"SOFTWARE\RegisteredApplications", true)) key?.DeleteValue(Product, false);
@@ -380,8 +445,8 @@ internal static class Program
         static string Quote(string value) => "'" + value.Replace("'", "''") + "'";
         string script = $"Wait-Process -Id {Environment.ProcessId} -ErrorAction SilentlyContinue; " +
             $"$installRoot = [IO.Path]::GetFullPath({Quote(InstallRoot)}); " +
-            $"if ($installRoot -ne [IO.Path]::GetFullPath([IO.Path]::Combine([Environment]::GetFolderPath('LocalApplicationData'), 'Programs', 'DaydayPDF'))) {{ exit 1 }}; " +
-            $"if ((Get-Content -LiteralPath {Quote(Marker)} -Raw -ErrorAction SilentlyContinue) -ne 'DaydayPDF.Setup.v1') {{ exit 1 }}; " +
+            $"if ($installRoot -ne [IO.Path]::GetFullPath([IO.Path]::Combine([Environment]::GetFolderPath('LocalApplicationData'), 'Programs', 'anfyPDF'))) {{ exit 1 }}; " +
+            $"if ((Get-Content -LiteralPath {Quote(Marker)} -Raw -ErrorAction SilentlyContinue) -ne 'anfyPDF.Setup.v1') {{ exit 1 }}; " +
             $"Remove-Item -LiteralPath {Quote(SetupPath)}, {Quote(Marker)} -Force -ErrorAction SilentlyContinue; " +
             "if (-not (Get-ChildItem -LiteralPath $installRoot -Force)) { [IO.Directory]::Delete($installRoot) }";
         var start = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe"))
@@ -417,26 +482,26 @@ internal static class Program
         return true;
     }
 
-    private static void StopReceiver()
+    private static void StopReceiver(string path)
     {
-        if (!File.Exists(ReceiverPath)) return;
-        var start = new ProcessStartInfo(ReceiverPath) { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden };
+        if (!File.Exists(path)) return;
+        var start = new ProcessStartInfo(path) { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden };
         start.ArgumentList.Add("--stop");
         using var process = Process.Start(start) ?? throw new IOException("인쇄 수신기를 종료하지 못했습니다.");
         if (!process.WaitForExit(25000) || process.ExitCode != 0) throw new IOException("진행 중인 인쇄를 마친 뒤 다시 시도하세요.");
         for (int attempt = 0; ; attempt++)
         {
-            try { using var file = File.Open(ReceiverPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None); break; }
+            try { using var file = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None); break; }
             catch (IOException) when (attempt < 50) { Thread.Sleep(100); }
         }
     }
 
-    private static void StartReceiver()
+    private static void StartReceiver(string path)
     {
         string eventName = @"Local\DaydayPDF.PrintReceiver." + PrintInbox.UserKey + ".Ready";
         try { using var ready = EventWaitHandle.OpenExisting(eventName); if (ready.WaitOne(0)) return; }
         catch (WaitHandleCannotBeOpenedException) { }
-        var start = new ProcessStartInfo(ReceiverPath) { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden };
+        var start = new ProcessStartInfo(path) { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden };
         using var process = Process.Start(start) ?? throw new IOException("인쇄 수신기를 시작하지 못했습니다.");
         for (int attempt = 0; attempt < 200; attempt++)
         {

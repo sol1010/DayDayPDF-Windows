@@ -20,7 +20,7 @@ test('only used TrueType glyphs are embedded while PDF font metadata stays compl
     customName: 'ABCDEF+LiberationSans',
   });
   const page = document.addPage([420, 160]);
-  page.drawText('DaydayPDF Font Aa 123', {
+  page.drawText('anfyPDF Font Aa 123', {
     x: 32, y: 82, size: 24, font, color: rgb(0.08, 0.1, 0.12),
   });
 
@@ -35,7 +35,7 @@ test('only used TrueType glyphs are embedded while PDF font metadata stays compl
   const fullDocument = await PDFDocument.create();
   fullDocument.registerFontkit(fontkit);
   const fullFont = await fullDocument.embedFont(bytes, { subset: false, customName: 'LiberationSans' });
-  fullDocument.addPage([420, 160]).drawText('DaydayPDF Font Aa 123', {
+  fullDocument.addPage([420, 160]).drawText('anfyPDF Font Aa 123', {
     x: 32, y: 82, size: 24, font: fullFont, color: rgb(0.08, 0.1, 0.12),
   });
   const fullSaved = await fullDocument.save({ useObjectStreams: false });

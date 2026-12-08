@@ -54,7 +54,7 @@ std::wstring GetSiblingExecutablePath()
     }
 
     path.resize(separator + 1);
-    path += L"PdfEditor.Preview.exe";
+    path += L"anfyPDF.exe";
     return path;
 }
 

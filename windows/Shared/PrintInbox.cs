@@ -12,7 +12,9 @@ public static class PrintInbox
     public static string PortName => @"\\.\pipe\" + PipeName;
     public static string EmfPipeName => "DaydayPDF Port-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(UserKey)))[..12];
     public static string EmfPortName => @"\\.\pipe\" + EmfPipeName;
-    public static string Root => Path.Combine(Path.GetTempPath(), "DaydayPDF", "PrintedDocuments");
+    public static string Root => Path.Combine(Path.GetTempPath(), "anfyPDF", "PrintedDocuments");
+    private static string PreviousRoot => Path.Combine(Path.GetTempPath(), "DaydayPDF", "PrintedDocuments");
+    public static string DataRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "anfyPDF");
     public static string LegacyRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DaydayPDF", "PrintedDocuments");
     public static bool IsDaydayPrinter(string name, string? driver, string? port, string? comment) =>
         (name.Equals(PrinterName, StringComparison.OrdinalIgnoreCase) || name.Equals("DaydayPDF", StringComparison.OrdinalIgnoreCase)) &&
@@ -32,14 +34,23 @@ public static class PrintInbox
 
     public static string NewPath(string? suggestedName = null)
     {
-        if (!HasSafeDirectory()) throw new IOException("인쇄 문서 폴더가 연결된 경로입니다.");
+        if (!HasSafeDirectory(Root)) throw new IOException("인쇄 문서 폴더가 연결된 경로입니다.");
         Directory.CreateDirectory(Root);
-        if (!HasSafeDirectory()) throw new IOException("인쇄 문서 폴더가 연결된 경로입니다.");
+        if (!HasSafeDirectory(Root)) throw new IOException("인쇄 문서 폴더가 연결된 경로입니다.");
         string name = Path.GetFileNameWithoutExtension(suggestedName ?? "인쇄 문서");
         name = string.Concat(name.Select(ch => Path.GetInvalidFileNameChars().Contains(ch) ? '_' : ch));
         if (string.IsNullOrWhiteSpace(name)) name = "인쇄 문서";
         if (name.Length > 80) name = name[..(char.IsHighSurrogate(name[79]) ? 79 : 80)];
         return Path.Combine(Root, $"{name}_{DateTime.Now:yyyyMMdd_HHmmss}_{Guid.NewGuid():N}.pdf");
+    }
+
+    internal static string PendingPath(string filename)
+    {
+        string current = Path.Combine(Root, filename);
+        string previous = Path.Combine(PreviousRoot, filename);
+        if (!File.Exists(current) && IsDirectChild(previous, PreviousRoot) && HasSafeDirectory(PreviousRoot) &&
+            File.Exists(previous) && !File.GetAttributes(previous).HasFlag(FileAttributes.ReparsePoint)) return previous;
+        return current;
     }
 
     private static readonly NamedWaitHandleOptions EventOptions = new() { CurrentUserOnly = true, CurrentSessionOnly = true };
@@ -63,7 +74,7 @@ public static class PrintInbox
 
     public static bool Contains(string? path)
     {
-        if (!IsDirectChild(path, Root) || !Path.GetExtension(path!).Equals(".pdf", StringComparison.OrdinalIgnoreCase)) return false;
+        if ((!IsDirectChild(path, Root) && !IsDirectChild(path, PreviousRoot)) || !Path.GetExtension(path!).Equals(".pdf", StringComparison.OrdinalIgnoreCase)) return false;
         string name = Path.GetFileNameWithoutExtension(path)!;
         return name.Length > 49 && name[^49] == '_' && name[^33] == '_' &&
             Guid.TryParseExact(name[^32..], "N", out _) &&
@@ -83,7 +94,7 @@ public static class PrintInbox
         try
         {
             if (!File.Exists(path)) return true;
-            if (!HasSafeDirectory() || File.GetAttributes(path!).HasFlag(FileAttributes.ReparsePoint)) return false;
+            if (!HasSafeDirectory(Path.GetDirectoryName(path!)!) || File.GetAttributes(path!).HasFlag(FileAttributes.ReparsePoint)) return false;
             File.Delete(path!);
             return true;
         }
@@ -99,9 +110,9 @@ public static class PrintInbox
         catch (NotSupportedException) { return false; }
     }
 
-    private static bool HasSafeDirectory()
+    private static bool HasSafeDirectory(string root)
     {
-        for (DirectoryInfo? directory = new(Root); directory is not null; directory = directory.Parent)
+        for (DirectoryInfo? directory = new(root); directory is not null; directory = directory.Parent)
             if (directory.Exists && directory.Attributes.HasFlag(FileAttributes.ReparsePoint)) return false;
         return true;
     }

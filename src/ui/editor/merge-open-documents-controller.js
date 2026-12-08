@@ -2,7 +2,7 @@ export function createMergeOpenDocumentsController({ documentObject, listDocumen
   const get = id => documentObject.getElementById(id);
   const panel = get('mgOpenDocuments'), list = get('mgOpenList'), add = get('mgOpenAdd'), toggle = get('mgOpen');
   let revision = 0, busy = false;
-  const text = value => documentObject.defaultView.DaydayPDFI18n?.t?.(value) || value;
+  const text = value => documentObject.defaultView.anfyPDFI18n?.t?.(value) || value;
   function close() {
     revision++; panel.hidden = true; toggle.setAttribute('aria-expanded', 'false');
   }

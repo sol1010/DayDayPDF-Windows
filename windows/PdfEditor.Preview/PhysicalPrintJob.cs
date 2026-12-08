@@ -31,7 +31,7 @@ internal sealed class PhysicalPrintJob
         if (pagesPerCopy < 1 || copies is < 1 or > 999) throw new InvalidDataException("인쇄 페이지 수 또는 부수가 잘못됐습니다.");
         Id = id; this.printer = printer; this.title = title; this.duplex = duplex; this.color = color;
         this.pagesPerCopy = pagesPerCopy; total = checked(pagesPerCopy * copies); output = testOutput;
-        var thread = new Thread(Run) { IsBackground = true, Name = "DayDayPDF print" };
+        var thread = new Thread(Run) { IsBackground = true, Name = "anfyPDF print" };
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
     }

@@ -11,7 +11,7 @@ internal sealed class InstalledFonts
     private readonly List<string> files = new();
     private readonly byte[] catalog;
     private static readonly Lazy<Task<InstalledFonts>> Current = new(() => Task.Run(() => new InstalledFonts()));
-    private const string FontHost = "pc-fonts.daydaypdf.invalid";
+    private const string FontHost = "pc-fonts.anfypdf.invalid";
     private const string Prefix = "/_pcfonts/";
 
     private InstalledFonts()

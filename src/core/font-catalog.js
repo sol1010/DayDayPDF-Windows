@@ -192,7 +192,7 @@ export function resolveEditablePdfFont(familyName, sampleText = '', { invisible 
     .replace(/[^a-z0-9가-힣]/g, '');
   const normalized = normalize(family);
   const styles = /^(?:ps)?(?:(?:extra|ultra|semi|demi)?(?:bold|light)|regular|medium|thin|black|heavy|italic|oblique|roman|mt|psmt|\d+)*$/;
-  const synthetic = invisible && /^(?:spoqa|glyphless|tesseract|daydayocr)/i.test(normalized);
+  const synthetic = invisible && /^(?:spoqa|glyphless|tesseract|daydayocr|anfyocr)/i.test(normalized);
   const matches = synthetic ? [] : FONT_CATALOG.flatMap(font => {
     const names = [font.googleFamily, font.label, font.directory,
       (font.regularFile || '').replace(/(?:\[.*\]|-Regular)?\.(?:ttf|otf)$/i, '')];

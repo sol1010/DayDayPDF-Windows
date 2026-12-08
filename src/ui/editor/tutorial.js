@@ -3,7 +3,7 @@ export function createEditorTutorial({ documentObject: doc, windowObject: win,
   let root = null, card, spotlight, index = -1, steps = [], saved = null, frame = 0;
   let mounted = false, targets = [], inertElements = [];
   const $ = id => doc.getElementById(id);
-  const text = (ko, en) => doc.documentElement.lang === 'ko' ? ko : (win.DaydayPDFI18n?.t(en) || en);
+  const text = (ko, en) => doc.documentElement.lang === 'ko' ? ko : (win.anfyPDFI18n?.t(en) || en);
   const mobile = () => win.matchMedia('(max-width: 768px)').matches;
   const visible = el => el && el.getClientRects().length && win.getComputedStyle(el).visibility !== 'hidden';
   const remember = () => { try { rememberSeen(); } catch {} };
@@ -194,6 +194,8 @@ export function createEditorTutorial({ documentObject: doc, windowObject: win,
   }
   function offer() {
     try { if (hasSeen()) return; } catch {}
+    if (doc.documentElement.dataset.editorMode === 'desktop-view' &&
+        (getDocument() || doc.querySelector('.firstRead') || new URLSearchParams(win.location.search).has('opening'))) return;
     if (root || doc.visibilityState === 'hidden' || doc.querySelector('.overlay.show') ||
         doc.activeElement?.matches('input,textarea,[contenteditable="true"]')) return;
     steps = makeSteps(); index = -1; create(); root.dataset.step = 'intro';

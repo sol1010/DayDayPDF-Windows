@@ -145,7 +145,7 @@ internal static class ReceiverSupervisor
     {
         try
         {
-            string dir = Path.GetDirectoryName(PrintInbox.LegacyRoot)!;
+            string dir = PrintInbox.DataRoot;
             Directory.CreateDirectory(dir);
             string path = Path.Combine(dir, "print-receiver.log");
             if (File.Exists(path) && new FileInfo(path).Length >= 131072) File.Move(path, path + ".1", true);

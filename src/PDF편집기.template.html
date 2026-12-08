@@ -1,12 +1,14 @@
 <!DOCTYPE html>
-<html lang="ko" data-editor-mode="desktop-view">
+<html lang="ko" data-editor-mode="desktop-view" data-booting>
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' blob: https://pc-fonts.daydaypdf.invalid; worker-src 'self' blob:; frame-src blob:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' blob: https://pc-fonts.anfypdf.invalid; worker-src 'self' blob:; frame-src blob:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 
 <meta name="pdf-editor-version" content="__APP_VER__">
 
+<script>/*__STARTUP_THEME__*/</script>
+<style>html[data-booting] { background: #121212; }</style>
 <meta name="theme-color" content="#1e2227">
 <title>anfyPDF</title>
 <link rel="modulepreload" href="assets/pdfjs/6.2.108/legacy/build/pdf.min.mjs">
@@ -21,7 +23,7 @@
 
 <div id="appBootSplash" role="status" aria-live="polite" aria-label="anfyPDF 불러오는 중">
   <div class="appBootBrand">
-    <!--__DAYDAYPDF_WORDMARK__-->
+    <!--__ANFYPDF_WORDMARK__-->
     <div class="appBootProgress" aria-hidden="true"><span></span></div>
     <div id="appBootStatus"></div>
   </div>
@@ -34,7 +36,7 @@
 <div class="desktopResizeZone desktopResizeBottomRight" data-edge="bottom-right" aria-hidden="true"></div>
 
 <div id="toolbar">
-  <a class="btn icon" id="btnHome" href="https://dayday.kr/" target="_blank" rel="noopener noreferrer" title="anfyPDF 홈" aria-label="anfyPDF 홈"><!--__DAYDAYPDF_WORDMARK__--></a>
+  <a class="btn icon" id="btnHome" href="https://dayday.kr/" target="_blank" rel="noopener noreferrer" title="anfyPDF 홈" aria-label="anfyPDF 홈"><!--__ANFYPDF_WORDMARK__--></a>
   <button class="btn" id="btnOpen" title="파일 열기"><i class="fal fa-folder-open" aria-hidden="true"></i><span class="lbl"> 열기</span></button>
   <button class="btn" id="btnSave" title="저장" disabled><i class="fal fa-save" aria-hidden="true"></i><span class="lbl"> 저장</span></button>
   <button class="btn" id="btnSaveAs" title="다른 이름으로 저장 (Ctrl+Shift+S)" disabled><i class="fal fa-file-export" aria-hidden="true"></i><span class="lbl"> 다른 이름으로</span></button>

@@ -22,6 +22,8 @@ const server=http.createServer((req,res)=>{const route=decodeURIComponent(new UR
   Object.defineProperty(window.chrome,'webview',{value:{addEventListener(name,fn){if(!handlers.has(name))handlers.set(name,[]);handlers.get(name).push(fn);},removeEventListener(){},releaseBuffer(){},
    postMessage(m){testMessages.push(m);
     if(m.type==='view-ready')reply({cmd:'dismiss-boot-splash'});
+    if(m.type==='output-resources')reply({cmd:'output-result',requestId:m.requestId,ok:true});
+    if(m.type==='output-sheet')reply({cmd:'output-result',requestId:m.requestId,ok:true,sheet:{width:m.width,height:m.height,x:0,top:0,usableWidth:m.width,usableHeight:m.height}});
     if(m.type==='output-printers')reply({cmd:'output-result',requestId:m.requestId,ok:true,printers:[{name:'QA raster sink',isDefault:true,isPdf:false}]});
     if(m.type==='output-put'||m.type==='clipboard-put'){const buffer=new ArrayBuffer(m.size);buffers.set(m.requestId,{buffer,options:m});queueMicrotask(()=>testDispatch('sharedbufferreceived',{additionalData:{cmd:m.type==='output-put'?'output-buffer':'clipboard-put-buffer',requestId:m.requestId},getBuffer:()=>buffer}));}
     if(m.type==='output-put-done'){const item=buffers.get(m.requestId);buffers.delete(m.requestId);testOutputs.push({bytes:new Uint8Array(item.buffer),options:item.options});reply({cmd:'output-result',requestId:m.requestId,ok:true});}
@@ -33,8 +35,13 @@ const server=http.createServer((req,res)=>{const route=decodeURIComponent(new UR
  await page.evaluate(data=>{const buffer=new Uint8Array(data).buffer;testDispatch('sharedbufferreceived',{additionalData:{cmd:'open-document',name:'30 pages.pdf',requestId:'open'},getBuffer:()=>buffer});},Array.from(bytes));
  await page.waitForFunction(()=>testMessages.some(m=>m.type==='document-ready'&&m.ok));
  await page.keyboard.press('Control+p');await page.locator('#prPrinter').selectOption('QA raster sink');await page.locator('#prMode').selectOption('image');await page.locator('#prPaper').selectOption('a4');await page.locator('#prOrient').selectOption('auto');await page.locator('#prCopies').fill('1');
- let start=Date.now();await page.locator('#prOk').click();await page.waitForFunction(()=>testOutputs.length===1);const printMs=Date.now()-start;
- const data=Buffer.from(await page.evaluate(()=>Array.from(testOutputs[0].bytes))),printed=await PDFDocument.load(data);
+ let start=Date.now();await page.locator('#prOk').click();await page.waitForFunction(()=>testOutputs.reduce((sum,job)=>sum+job.options.pageCount,0)===30);const printMs=Date.now()-start;
+ const printed=await PDFDocument.create();
+ for(const bytes of await page.evaluate(()=>testOutputs.map(job=>Array.from(job.bytes)))){
+  const batch=await PDFDocument.load(Uint8Array.from(bytes));
+  for(const copied of await printed.copyPages(batch,batch.getPageIndices()))printed.addPage(copied);
+ }
+ const data=await printed.save();
  assert.equal(printed.getPageCount(),30);assert.equal(printed.context.enumerateIndirectObjects().filter(([,v])=>v instanceof PDFLib.PDFRawStream&&v.dict.get(PDFName.of('Subtype'))===PDFName.of('Image')).length,30);
  fs.writeFileSync(path.join(output,'print.pdf'),data);await page.locator('#spinner').waitFor({state:'hidden'});
  const thumbs=page.locator('#sidebar .thumb');await thumbs.nth(0).click();await thumbs.nth(2).click({modifiers:['Shift']});await thumbs.nth(1).click({button:'right'});await page.locator('#ctxMenu [data-cmd="exportDlg"]').click();

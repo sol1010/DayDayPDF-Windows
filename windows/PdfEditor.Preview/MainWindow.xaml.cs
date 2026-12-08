@@ -32,6 +32,7 @@ public partial class MainWindow : Window
     private const double TopResizeStripHeight = 3;
     private const long MaximumSharedFileSize = 2L * 1024 * 1024 * 1024 - 1;
     private const string NativeTabDragFormat = "PdfEditor.Preview.DirectTab.v2";
+    private const int DwmTransitionsForceDisabled = 3;
     private const int DwmUseImmersiveDarkMode = 20;
     private const int DwmUseImmersiveDarkModeBefore20H1 = 19;
     private const int DwmWindowCornerPreference = 33;
@@ -56,11 +57,14 @@ public partial class MainWindow : Window
     private const int SwHide = 0;
     private const int SwShow = 5;
     private const uint WsPopup = 0x80000000;
+    private const int WmCtlColorStatic = 0x0138;
+    private const int DcBrush = 18;
     private const uint WsChild = 0x40000000;
     private const uint WsClipSiblings = 0x04000000;
     private const uint WsClipChildren = 0x02000000;
     private const uint WsExToolWindow = 0x00000080;
     private const uint WsExNoActivate = 0x08000000;
+    private const uint SwpShowWindow = 0x0040;
     private const uint SwpNoZOrder = 0x0004;
     private const uint SwpNoActivate = 0x0010;
     private const uint MonitorDefaultToNearest = 0x00000002;
@@ -118,6 +122,10 @@ public partial class MainWindow : Window
     private bool _nativeTabDragStarted;
     private bool _initialized;
     private bool _closing;
+    private bool _teardownComplete;
+    private bool _normalCloseRecorded;
+    private bool _initialRestorePending;
+    private static readonly SemaphoreSlim RecoveryCleanupGate = new(1, 1);
     private bool _windowCloseConfirmationPending;
     private bool _windowCloseAuthorized;
     private bool _nativeTabWidthUpdateQueued;
@@ -148,6 +156,7 @@ public partial class MainWindow : Window
         InstalledFonts.Warmup();
         _createInitialTab = createInitialTab;
         _recoveryTabs = recoveryTabs ?? Array.Empty<DesktopRecoveryTab>();
+        _initialRestorePending = _recoveryTabs.Count > 0;
         InitializeComponent();
         Title = ProductTitle;
         SourceInitialized += OnSourceInitialized;
@@ -220,6 +229,9 @@ public partial class MainWindow : Window
         Handle = new WindowInteropHelper(this).Handle;
         _hwndSource = HwndSource.FromHwnd(Handle);
         _hwndSource?.AddHook(WindowProc);
+        if (_hwndSource?.CompositionTarget is { } target)
+            target.BackgroundColor = Color.FromRgb(18, 18, 18);
+        SetWindowTransitionsDisabled(true);
         OpenWindows[Handle] = this;
         TabRegistry.RegisterWindow(Handle);
         ApplyWindowsTitleBarTheme();
@@ -259,13 +271,14 @@ public partial class MainWindow : Window
             if (_recoveryTabs.Count > 0)
             {
                 _restoringDesktopTabs = true;
-                try { await RestoreDesktopTabsAsync(); }
+                try { await RestoreDesktopTabsAsync(); _initialRestorePending = false; }
                 finally { _restoringDesktopTabs = false; }
                 SaveDesktopRecoveryManifest();
             }
             else if (_createInitialTab && NativeTabs.Count == 0)
                 await CreateTabAsync(null, activate: true);
             await DrainPendingRequestsAsync();
+            _ = DrainClosedRecoveryAsync();
         }
         catch (Exception error)
         {
@@ -289,16 +302,19 @@ public partial class MainWindow : Window
         string? titleOverride = null,
         Guid? sessionId = null,
         bool restoreFromAutosave = false,
-        bool readWhileStarting = true)
+        bool readWhileStarting = true,
+        TaskCompletionSource<bool>? blankPresentation = null)
     {
         if (_environment is null) throw new InvalidOperationException("WebView2 환경이 준비되지 않았습니다.");
         string title = titleOverride ?? (path is null ? "새 문서" : Path.GetFileNameWithoutExtension(DaydayPDF.Printing.PrintInbox.DisplayName(path)));
         var session = new TabSession(title, path, sessionId)
         {
             PendingOpenPath = restoreFromAutosave ? null : path,
+            BlankPresentation = blankPresentation,
             PasteClipboardOnReady = pasteClipboardOnReady,
             PendingClipboardTitle = titleOverride,
-            RestoreFromAutosave = restoreFromAutosave
+            RestoreFromAutosave = restoreFromAutosave,
+            IsRecoveryCopy = restoreFromAutosave
         };
         TabRegistry.Register(session, this);
         NativeTabs.Add(session);
@@ -319,7 +335,7 @@ public partial class MainWindow : Window
                 controller.Close();
                 return session;
             }
-            controller.DefaultBackgroundColor = System.Drawing.Color.FromArgb(255, 12, 13, 15);
+            controller.DefaultBackgroundColor = System.Drawing.Color.FromArgb(255, 18, 18, 18);
             session.Controller = controller;
             session.IsUnloaded = false;
             stage = "Controller 표시 설정";
@@ -359,15 +375,28 @@ public partial class MainWindow : Window
             .GroupBy(tab => tab.Id)
             .Select(group => group.First())
             .ToArray();
+        var ids = tabs.Where(tab => !tab.ReopenFromFile).Select(tab => tab.Id.ToString("N")).ToArray();
+        HashSet<string>? available = null;
+        if (ids.Length > 0 && _environment is not null)
+        {
+            try
+            {
+                var result = await RecoveryMaintenance.RunAsync(_environment, EnsureControllerParkingHostHandle(), new { mode = "available", ids });
+                available = result.GetProperty("available").EnumerateArray().Select(id => id.GetString()!).ToHashSet();
+            }
+            catch (Exception error) { System.Diagnostics.Trace.WriteLine(error.Message); }
+        }
         TabSession? activate = null;
         foreach (DesktopRecoveryTab saved in tabs)
         {
+            bool recovery = !saved.ReopenFromFile && (available?.Contains(saved.Id.ToString("N")) ?? true);
+            if (!recovery && !IsReadablePdf(saved.DocPath ?? "")) continue;
             TabSession session = await CreateTabAsync(
                 saved.DocPath,
                 activate: false,
                 titleOverride: saved.Title,
-                sessionId: saved.Id,
-                restoreFromAutosave: true);
+                sessionId: recovery ? saved.Id : null,
+                restoreFromAutosave: recovery);
             if (activate is null || saved.Active) activate = session;
         }
         if (activate is not null)
@@ -568,6 +597,19 @@ public partial class MainWindow : Window
                 return;
             }
 
+            if (type == "tab-frame-ready" && GetInt32(root, "apiVersion") == HostApiVersion)
+            {
+                session.StagedFrame?.TrySetResult(true);
+                return;
+            }
+
+            if (type == "presentation-ready" && GetInt32(root, "apiVersion") == HostApiVersion)
+            {
+                session.BlankPresentation?.TrySetResult(true);
+                session.BlankPresentation = null;
+                return;
+            }
+
             if (type == "view-ready")
             {
                 if (GetInt32(root, "apiVersion") != HostApiVersion) return;
@@ -584,7 +626,7 @@ public partial class MainWindow : Window
                     SetContentHostVisible(true);
                     DismissStartupLoadingOverlay();
                 }
-                SendHostCommand(session, new { cmd = "dismiss-boot-splash" });
+                SendHostCommand(session, new { cmd = "dismiss-boot-splash", waitForPage = session.PendingOpenPath != null || session.DocPath != null || session.HasDocument });
                 SendWindowResizeState(session);
                 await SendPendingDocumentAsync(session);
                 if (session.PasteClipboardOnReady)
@@ -644,6 +686,7 @@ public partial class MainWindow : Window
                         StringComparison.Ordinal))
                     {
                         session.PrintOpenRequestId = null;
+                        SendHostCommand(session, new { cmd = "dismiss-boot-splash", failed = true });
                         session.ConfirmedPrintPath = null;
                         session.PendingOpenPath = null;
                         session.DocPath = null;
@@ -676,6 +719,8 @@ public partial class MainWindow : Window
                         session.DocumentSent = false;
                         await SendPendingDocumentAsync(session);
                     }
+                    else if (!session.HasDocument)
+                        SendHostCommand(session, new { cmd = "dismiss-boot-splash", failed = true });
                 }
                 RefreshTitle();
                 SaveDesktopRecoveryManifest();
@@ -711,7 +756,7 @@ public partial class MainWindow : Window
             {
                 if (GetInt32(root, "apiVersion") != HostApiVersion) return;
                 DesktopRecoveryStore.SetEnabled(GetBoolean(root, "enabled"));
-                if (DesktopRecoveryStore.Enabled) SaveDesktopRecoveryManifest();
+                SaveDesktopRecoveryManifest();
                 return;
             }
 
@@ -986,7 +1031,7 @@ public partial class MainWindow : Window
     {
         if (valid.Length == 0) return;
         TabSession? reusable = NativeTabs.Count == 1 && _activeSession is { } active &&
-            !active.HasDocument && !active.IsDirty && active.PendingOpenPath is null ? active : null;
+            !active.HasDocument && !active.IsRecoveryCopy && !active.RestoreFromAutosave && !active.IsDirty && active.PendingOpenPath is null ? active : null;
         TabSession? first = null, existing = null;
         foreach (string path in valid)
         {
@@ -1046,6 +1091,7 @@ public partial class MainWindow : Window
             {
                 session.PendingOpenPath = null;
                 session.DocPath = null;
+                SendHostCommand(session, new { cmd = "dismiss-boot-splash", failed = true });
                 SaveDesktopRecoveryManifest();
                 MessageBox.Show(owner, "PDF를 읽지 못했습니다.\n\n" + error.Message, ProductTitle,
                     MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -1360,7 +1406,6 @@ public partial class MainWindow : Window
             foreach (var (id, pending) in _pendingCloseConfirmations)
                 if (pending.Session == previous && pending.Completion.TrySetResult("cancel"))
                     SendHostCommand(previous, new { cmd = "dismiss-close-confirmation", requestId = id });
-            ParkController(previous);
         }
         foreach (TabSession tab in NativeTabs)
             tab.IsActive = tab == session;
@@ -1371,19 +1416,18 @@ public partial class MainWindow : Window
         EnsureNativeTabVisible(session);
         session.Touch();
         AttachController(session);
-        if (previous is not null && previous != session)
-            SetSessionMemoryTarget(previous, normal: false);
+        if (previous is not null && previous != session) ParkController(previous);
         SetSessionMemoryTarget(session, IsActive);
         LoadingOverlay.Visibility = session.ViewReady ? Visibility.Collapsed : Visibility.Visible;
         LoadingStatusText.Text = session.RestoreFromAutosave ? "이전 탭 복원 중…"
             : session.PendingOpenPath is not null ? "PDF 여는 중…" : "편집 화면 여는 중…";
         if (session.ViewReady) StopContentProgressDelay();
         else BeginContentProgressDelay();
-        SetContentHostVisible(true);
+        SetContentHostVisible(session.ViewReady);
         if (session.ViewReady)
         {
             DismissStartupLoadingOverlay();
-            SendHostCommand(session, new { cmd = "dismiss-boot-splash" });
+            SendHostCommand(session, new { cmd = "dismiss-boot-splash", waitForPage = session.PendingOpenPath != null || session.DocPath != null || session.HasDocument });
             _ = RefreshSaveTargetAsync(session);
         }
         if (session.ViewReady)
@@ -1442,7 +1486,7 @@ public partial class MainWindow : Window
                 controller.Close();
                 return;
             }
-            controller.DefaultBackgroundColor = System.Drawing.Color.FromArgb(255, 12, 13, 15);
+            controller.DefaultBackgroundColor = System.Drawing.Color.FromArgb(255, 18, 18, 18);
             session.Controller = controller;
             ParkController(session);
             owner.ConfigureWebView(session);
@@ -1482,29 +1526,71 @@ public partial class MainWindow : Window
         if (session.IsDirty && !await ConfirmUnsavedChangesAsync(session)) return;
 
         if (!NativeTabs.Contains(session)) return;
+        long confirmedAt = session.LastUsedTimestamp;
+        if (NativeTabs.Count == 1)
+        {
+            var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            TabSession blank = await CreateTabAsync(null, activate: false, blankPresentation: ready);
+            try { await ready.Task.WaitAsync(_startupReadyTimeoutTimer.Interval); }
+            catch (TimeoutException) { }
+            if (_closing || session.Owner != this || blank.Owner != this) return;
+            if (session.IsDirty && session.LastUsedTimestamp != confirmedAt) return;
+        }
         int index = NativeTabs.IndexOf(session);
-        bool wasActive = ReferenceEquals(_activeSession, session);
+        if (index < 0 || NativeTabs.Count < 2) return;
+        if (session == _activeSession)
+        {
+            TabSession next = NativeTabs[index + 1 < NativeTabs.Count ? index + 1 : index - 1];
+            await StageClosingTabReplacementAsync(session, next, confirmedAt);
+            if (_closing || session.Owner != this || next.Owner != this ||
+                (session.IsDirty && session.LastUsedTimestamp != confirmedAt)) return;
+            if (session == _activeSession)
+            {
+                SelectOnlyNativeTab(next);
+                ActivateSession(next);
+            }
+        }
         NativeTabs.Remove(session);
-        if (wasActive) _activeSession = null;
         PendingIdleFlush.Remove(session.Id);
         ShellClipboardBroker.RemovePendingFor(session);
         TabRegistry.Close(session);
-        SaveDesktopRecoveryManifest();
-        if (NativeTabs.Count == 0)
-        {
-            await CreateTabAsync(null, activate: true);
-            return;
-        }
-        if (wasActive)
-        {
-            TabSession next = NativeTabs[Math.Min(index, NativeTabs.Count - 1)];
-            SelectOnlyNativeTab(next);
-            ActivateSession(next);
-            EnsureNativeTabVisible(next);
-            return;
-        }
+        ClosedRecoveryTabs.Record([session.Id]);
         RefreshTitle();
         SaveDesktopRecoveryManifest();
+        _ = DrainClosedRecoveryAsync();
+    }
+
+    private async Task StageClosingTabReplacementAsync(TabSession current, TabSession next, long confirmedAt)
+    {
+        if (!next.ViewReady || next.Controller is not { } controller || current.Controller is not { } visible) return;
+        IntPtr staging = CreateContentHost();
+        var frame = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        next.StagedFrame = frame;
+        try
+        {
+            PositionContentHost(staging, behind: true);
+            controller.ParentWindow = staging;
+            controller.Bounds = visible.Bounds;
+            controller.NotifyParentWindowPositionChanged();
+            controller.IsVisible = true;
+            SendHostCommand(next, new { cmd = "confirm-tab-frame" });
+            try { await frame.Task.WaitAsync(TimeSpan.FromMilliseconds(350)); }
+            catch (TimeoutException) { }
+            if (_closing || _activeSession != current || next.Owner != this ||
+                (current.IsDirty && current.LastUsedTimestamp != confirmedAt) ||
+                next.Controller != controller || controller.ParentWindow != staging) return;
+            _ = DwmFlush();
+            ParkController(current);
+            (_contentHostHandle, staging) = (staging, _contentHostHandle);
+        }
+        catch (COMException) { }
+        finally
+        {
+            next.StagedFrame = null;
+            if (next.Controller == controller && controller.ParentWindow == staging)
+                ParkController(next);
+            if (IsWindow(staging)) DestroyWindow(staging);
+        }
     }
 
     private async Task<bool> ConfirmUnsavedChangesAsync(TabSession session)
@@ -1585,8 +1671,10 @@ public partial class MainWindow : Window
                 window._discardedCloseTabs.UnionWith(tabs[window].Where(t => discarded.ContainsKey(t.Id)).Select(t => t.Id));
             SaveDesktopRecoveryManifest();
             if (update is not null && !update.StartManualInstaller()) return;
+            SaveDesktopRecoveryManifest(windows);
             foreach (var window in windows)
             {
+                window._normalCloseRecorded = true;
                 window._windowCloseAuthorized = true;
                 window.Close();
             }
@@ -1604,7 +1692,6 @@ public partial class MainWindow : Window
 
     private async Task FlushTabsForRecoveryAsync()
     {
-        if (!DesktopRecoveryStore.Enabled) return;
         Task[] flushes = NativeTabs
             .Where(tab => tab.ViewReady && tab.WebView is not null)
             .Select(FlushSessionForRecoveryAsync)
@@ -2462,8 +2549,14 @@ public partial class MainWindow : Window
     private void EnsureContentHostHandle()
     {
         if (_contentHostHandle != IntPtr.Zero && IsWindow(_contentHostHandle)) return;
+        _contentHostHandle = CreateContentHost();
+        UpdateContentHostBounds();
+    }
+
+    private IntPtr CreateContentHost()
+    {
         if (Handle == IntPtr.Zero) Handle = new WindowInteropHelper(this).EnsureHandle();
-        _contentHostHandle = CreateWindowEx(
+        IntPtr host = CreateWindowEx(
             0,
             "Static",
             null,
@@ -2473,9 +2566,9 @@ public partial class MainWindow : Window
             IntPtr.Zero,
             IntPtr.Zero,
             IntPtr.Zero);
-        if (_contentHostHandle == IntPtr.Zero)
+        if (host == IntPtr.Zero)
             throw new Win32Exception(Marshal.GetLastWin32Error(), "WebView2 콘텐츠 호스트 HWND를 만들지 못했습니다.");
-        UpdateContentHostBounds();
+        return host;
     }
 
     private static IntPtr EnsureControllerParkingHostHandle()
@@ -2521,9 +2614,11 @@ public partial class MainWindow : Window
     {
         if (session.Controller is not { } controller) return;
         EnsureContentHostHandle();
-        controller.IsVisible = false;
         if (controller.ParentWindow != _contentHostHandle)
+        {
+            controller.IsVisible = false;
             controller.ParentWindow = _contentHostHandle;
+        }
         UpdateControllerBounds(session);
         controller.NotifyParentWindowPositionChanged();
         controller.IsVisible = true;
@@ -2539,9 +2634,11 @@ public partial class MainWindow : Window
         _controllerParkingHostHandle = IntPtr.Zero;
     }
 
-    private void UpdateContentHostBounds()
+    private void UpdateContentHostBounds() => PositionContentHost(_contentHostHandle, behind: false);
+
+    private void PositionContentHost(IntPtr host, bool behind)
     {
-        if (_contentHostHandle == IntPtr.Zero || Handle == IntPtr.Zero || !WebViewBoundsElement.IsLoaded) return;
+        if (host == IntPtr.Zero || Handle == IntPtr.Zero || !WebViewBoundsElement.IsLoaded) return;
         try
         {
             Point screen = WebViewBoundsElement.PointToScreen(new Point(0, 0));
@@ -2551,9 +2648,9 @@ public partial class MainWindow : Window
             int width = Math.Max(1, (int)Math.Round(WebViewBoundsElement.ActualWidth * dpi.DpiScaleX));
             int height = Math.Max(1, (int)Math.Round(WebViewBoundsElement.ActualHeight * dpi.DpiScaleY));
             SetWindowPos(
-                _contentHostHandle, IntPtr.Zero,
+                host, behind ? new IntPtr(1) : IntPtr.Zero,
                 native.X, native.Y, width, height,
-                SwpNoZOrder | SwpNoActivate);
+                SwpNoActivate | (behind ? SwpShowWindow : SwpNoZOrder));
         }
         catch (InvalidOperationException) { }
     }
@@ -2571,17 +2668,8 @@ public partial class MainWindow : Window
         _startupReadyTimeoutTimer.Stop();
         StartupLoadingProgress.Visibility = Visibility.Collapsed;
         StartupLoadingCloseButton.Visibility = Visibility.Collapsed;
-        var animation = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(360))
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut },
-            FillBehavior = FillBehavior.Stop
-        };
-        animation.Completed += (_, _) =>
-        {
-            StartupLoadingOverlay.Visibility = Visibility.Collapsed;
-            StartupLoadingOverlay.Opacity = 1;
-        };
-        StartupLoadingOverlay.BeginAnimation(OpacityProperty, animation);
+        StartupLoadingOverlay.Visibility = Visibility.Collapsed;
+        SetWindowTransitionsDisabled(false);
     }
 
     private void BeginContentProgressDelay()
@@ -2659,7 +2747,6 @@ public partial class MainWindow : Window
                 if (tab.ViewReady && (tab != _activeSession || !IsActive))
                     SendHostCommand(tab, new { cmd = "trim-preview-cache" });
         }
-        if (!DesktopRecoveryStore.Enabled) return;
         bool overBudget = NativeTabs.Count(tab => tab.Controller is not null) > ControllerTrimThreshold;
         HashSet<Guid> recentInactive = GetRecentInactiveControllerIds();
         foreach (TabSession session in NativeTabs.OrderBy(tab => tab.LastUsedTimestamp))
@@ -2694,7 +2781,7 @@ public partial class MainWindow : Window
             !PendingIdleFlush.TryGetValue(session.Id, out var pending) ||
             !string.Equals(pending.RequestId, requestId, StringComparison.Ordinal)) return;
         PendingIdleFlush.Remove(session.Id);
-        if (!flushSucceeded || !DesktopRecoveryStore.Enabled || session.Owner != this ||
+        if (!flushSucceeded || session.Owner != this ||
             session == _activeSession || session == _printPreparationOwner || !session.CanUnloadPreview ||
             (!IsPhysicalMemoryLow() && GetRecentInactiveControllerIds().Contains(session.Id))) return;
         session.CloseController();
@@ -2714,7 +2801,7 @@ public partial class MainWindow : Window
 
     private void OnClosing(object? sender, CancelEventArgs e)
     {
-        if (_closing) return;
+        if (_closing) { e.Cancel = !_teardownComplete; return; }
         if (_windowCloseConfirmationPending && !_windowCloseAuthorized) { e.Cancel = true; return; }
         TabSession[] dirty = NativeTabs.Where(tab => tab.IsDirty).ToArray();
         if (dirty.Length > 0 && !_windowCloseAuthorized)
@@ -2724,7 +2811,18 @@ public partial class MainWindow : Window
                 _ = CloseWindowsAsync([this]);
             return;
         }
+        if (!_normalCloseRecorded) SaveDesktopRecoveryManifest([this]);
+        var retiring = NativeTabs.Where(tab => !_initialRestorePending && !tab.RestoreFromAutosave).Select(tab => tab.Id).ToArray();
+        ClosedRecoveryTabs.Record(retiring);
+        e.Cancel = true;
         _closing = true;
+        if (Handle != IntPtr.Zero)
+        {
+            SetWindowTransitionsDisabled(true);
+            ShowWindow(Handle, SwHide);
+            _ = DwmFlush();
+        }
+        IsEnabled = false;
         _onlineLeaseTimer.Stop();
         _idleTimer.Stop();
         foreach (TabSession session in NativeTabs.ToArray())
@@ -2743,6 +2841,36 @@ public partial class MainWindow : Window
         {
             if (PendingWrites.Remove(requestId, out PendingWrite? pending)) pending.Buffer.Close();
         }
+        _ = FinishNormalCloseAsync();
+    }
+
+    private async Task FinishNormalCloseAsync()
+    {
+        await Task.Yield();
+        await DrainClosedRecoveryAsync();
+        _teardownComplete = true;
+        Close();
+    }
+
+    private async Task DrainClosedRecoveryAsync()
+    {
+        if (_environment is null) return;
+        await RecoveryCleanupGate.WaitAsync();
+        try
+        {
+            var live = TabRegistry.All.Keys.ToHashSet();
+            foreach (var window in OpenWindows.Values.Where(w => w._initialRestorePending))
+                live.UnionWith(window._recoveryTabs.Select(tab => tab.Id));
+            live.UnionWith(DesktopRecoveryStore.LoadTabs().Where(tab => !tab.ReopenFromFile).Select(tab => tab.Id));
+            var ids = ClosedRecoveryTabs.Read().Where(id => !live.Contains(id)).ToArray();
+            if (ids.Length == 0) return;
+            await RecoveryMaintenance.RunAsync(_environment, EnsureControllerParkingHostHandle(), new {
+                mode = "retire", ids = ids.Select(id => id.ToString("N")).ToArray()
+            });
+            ClosedRecoveryTabs.Complete(ids);
+        }
+        catch (Exception error) { System.Diagnostics.Trace.WriteLine(error.Message); }
+        finally { RecoveryCleanupGate.Release(); }
     }
 
     private void OnClosed(object? sender, EventArgs e)
@@ -2784,6 +2912,10 @@ public partial class MainWindow : Window
     {
         switch (message)
         {
+            case WmCtlColorStatic when _contentHostHandle != IntPtr.Zero && lParam == _contentHostHandle:
+                _ = SetDCBrushColor(wParam, 0x00121212);
+                handled = true;
+                return GetStockObject(DcBrush);
             case WmGetMinMaxInfo:
                 ApplyMinMaxInfo(hwnd, lParam);
                 handled = true;
@@ -2882,17 +3014,20 @@ public partial class MainWindow : Window
         Title = active is null ? ProductTitle : $"{active.Title}.pdf — {ProductTitle}";
     }
 
-    private static void SaveDesktopRecoveryManifest()
+    private static void SaveDesktopRecoveryManifest(MainWindow[]? ending = null)
     {
-        if (!DesktopRecoveryStore.Enabled || OpenWindows.Values.Any(window => window._restoringDesktopTabs)) return;
+        if (OpenWindows.Values.Any(window => window._initialRestorePending || window._restoringDesktopTabs)) return;
+        bool endingAll = ending != null && OpenWindows.Values.Where(w => !w._closing).All(ending.Contains);
         MainWindow? activeWindow = GetPreferredLaunchWindow();
-        DesktopRecoveryTab[] tabs = OpenWindows.Values
+        DesktopRecoveryTab[] tabs = OpenWindows.Values.Where(w => !w._closing && (endingAll || ending == null || !ending.Contains(w)))
             .SelectMany(window => window.NativeTabs.Where(tab => !window._discardedCloseTabs.Contains(tab.Id)).Select(tab => new DesktopRecoveryTab(
                 tab.Id,
                 tab.Title,
                 tab.DocPath,
-                window == activeWindow && tab == window._activeSession)))
+                window == activeWindow && tab == window._activeSession,
+                endingAll && !tab.RestoreFromAutosave)))
             .Where(tab => TabRegistry.All.TryGetValue(tab.Id, out TabSession? session) &&
+                (!tab.ReopenFromFile || (DesktopRecoveryStore.Enabled && !session.IsTemporaryPrint && !string.IsNullOrWhiteSpace(tab.DocPath))) &&
                 (session.HasDocument || session.IsDirty || session.RestoreFromAutosave ||
                  !string.IsNullOrWhiteSpace(session.DocPath)))
             .ToArray();
@@ -2921,7 +3056,7 @@ public partial class MainWindow : Window
 
     private static TabSession? FindOpenSession(string path) =>
         TabRegistry.All.Values.FirstOrDefault(tab =>
-            PathsEqual(tab.DocPath, path) || PathsEqual(tab.PendingOpenPath, path));
+            !tab.IsRecoveryCopy && (PathsEqual(tab.DocPath, path) || PathsEqual(tab.PendingOpenPath, path)));
 
     private static bool PathsEqual(string? left, string? right)
     {
@@ -3063,6 +3198,21 @@ public partial class MainWindow : Window
 
     private void SetChromeBrush(string key, string color) =>
         Resources[key] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(color));
+
+    private void SetWindowTransitionsDisabled(bool disabled)
+    {
+        int value = disabled ? 1 : 0;
+        _ = DwmSetWindowAttribute(Handle, DwmTransitionsForceDisabled, ref value, sizeof(int));
+    }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmFlush();
+
+    [DllImport("gdi32.dll")]
+    private static extern uint SetDCBrushColor(IntPtr dc, uint color);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr GetStockObject(int index);
 
     private void ApplyWindowsTitleBarTheme()
     {

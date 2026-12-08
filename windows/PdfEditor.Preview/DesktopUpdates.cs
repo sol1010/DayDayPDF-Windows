@@ -12,7 +12,7 @@ internal sealed class DesktopUpdates
     private const string Key = @"HKEY_CURRENT_USER\Software\DaydayPDF\Updates";
     private static readonly string Local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
     private readonly string _cache;
-    private string Setup => Path.Combine(_cache, "DayDayPDF.Setup.exe");
+    private string Setup => Path.Combine(_cache, "anfyPDF.Setup.exe");
     private readonly HttpClient _http;
     private readonly Func<ProcessStartInfo, bool> _launch;
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromHours(12) };
@@ -45,8 +45,8 @@ internal sealed class DesktopUpdates
 
     internal DesktopUpdates() : this(
         new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }) { Timeout = TimeSpan.FromMinutes(20) },
-        Path.Combine(Local, "DaydayPDF", "Updates"), typeof(DesktopUpdates).Assembly.GetName().Version!,
-        string.Equals(Environment.ProcessPath, Path.Combine(Local, "Programs", "DaydayPDF", "DaydayPDF.exe"), StringComparison.OrdinalIgnoreCase),
+        Path.Combine(Local, "anfyPDF", "Updates"), typeof(DesktopUpdates).Assembly.GetName().Version!,
+        string.Equals(Environment.ProcessPath, Path.Combine(Local, "Programs", "anfyPDF", "anfyPDF.exe"), StringComparison.OrdinalIgnoreCase),
         start => { using var process = Process.Start(start); return process is not null; }) { }
 
     internal DesktopUpdates(HttpClient http, string cache, Version installed, bool available, Func<ProcessStartInfo, bool> launch)
@@ -58,7 +58,11 @@ internal sealed class DesktopUpdates
         _launch = launch;
     }
 
-    private static string DisplayVersion(Version version) => $"{version.Major}.{version.Minor:D2}.{version.Build:D2}.{version.Revision}";
+    internal static string DisplayVersion(Version version)
+    {
+        if (version.Major != 27) return $"{version.Major}.{version.Minor:D2}.{version.Build:D2}.{version.Revision}";
+        return version.Revision == 0 ? $"{version.Minor}.{version.Build}" : $"{version.Minor}.{version.Build}.{version.Revision}";
+    }
 
     internal object Snapshot => new
     {
@@ -71,7 +75,7 @@ internal sealed class DesktopUpdates
 
     internal void Start()
     {
-        _http.DefaultRequestHeaders.UserAgent.ParseAdd("DayDayPDF-Windows/" + _installed);
+        _http.DefaultRequestHeaders.UserAgent.ParseAdd("anfyPDF-Windows/" + _installed);
         _timer.Tick += (_, _) => { if (Enabled) _ = Check(download: true); };
         if (Available)
         {

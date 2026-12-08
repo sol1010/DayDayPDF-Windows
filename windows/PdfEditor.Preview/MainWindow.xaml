@@ -12,7 +12,7 @@
         WindowStartupLocation="CenterScreen"
         WindowStyle="None"
         ResizeMode="CanResize"
-        Background="#FFFFFF"
+        Background="#121212"
         AllowDrop="True"
         PreviewDragOver="OnWindowDragOver"
         PreviewDrop="OnWindowDrop"
@@ -226,7 +226,7 @@
 
     <Border BorderBrush="{DynamicResource ChromeWindowBorderBrush}"
             BorderThickness="1"
-            Background="#FFFFFF">
+            Background="#121212">
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition x:Name="NativeChromeRow" Height="37" />
@@ -327,7 +327,7 @@
                                                        Foreground="{DynamicResource ChromeTextBrush}"
                                                        FontFamily="Segoe UI"
                                                        FontSize="12.5"
-                                                       Text="{Binding Title}"
+                                                       Text="{Binding DisplayTitle}"
                                                        TextTrimming="CharacterEllipsis" />
                                             <Button x:Name="TabCloseButton"
                                                     Grid.Column="2"
@@ -460,11 +460,11 @@
             <Grid Grid.Row="1"
                   x:Name="ContentHost">
                 <Border x:Name="WebViewBoundsElement"
-                        Background="#FFFFFF" />
+                        Background="#121212" />
 
                 <Border x:Name="LoadingOverlay"
                         Panel.ZIndex="20"
-                        Background="#0C0D0F">
+                        Background="#121212">
                     <StackPanel HorizontalAlignment="Center"
                                 VerticalAlignment="Center">
                         <TextBlock Style="{StaticResource LoadingWordmark}" />
@@ -490,7 +490,7 @@
             <Border x:Name="StartupLoadingOverlay"
                     Grid.RowSpan="2"
                     Panel.ZIndex="100"
-                    Background="#0C0D0F">
+                    Background="#121212">
                 <Grid>
                     <TextBlock Style="{StaticResource LoadingWordmark}" />
                     <TextBlock x:Name="StartupStatusText" Margin="12,146,12,0"

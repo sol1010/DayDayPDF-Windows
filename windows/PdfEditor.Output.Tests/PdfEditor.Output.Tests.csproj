@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0-windows</TargetFramework><UseWPF>true</UseWPF><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
   <ItemGroup><ProjectReference Include="..\PdfEditor.Preview\PdfEditor.Preview.csproj" />
+    <Compile Include="../DaydayPDF.Setup/LegacyInstallation.cs" Link="LegacyInstallation.cs" />
+    <Compile Include="../DaydayPDF.Setup/PdfOpenWith.cs" Link="PdfOpenWith.cs" />
     <Compile Include="../DaydayPDF.Setup/SetupPrintGate.cs" Link="SetupPrintGate.cs" />
     <Compile Include="../PdfEditor.Preview/PhysicalPrintJob.cs" Link="PhysicalPrintJob.cs" />
     <Compile Include="../PdfEditor.Preview/PrintPdf.cs" Link="PrintPdf.cs" />

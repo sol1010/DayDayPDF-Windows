@@ -19,7 +19,7 @@ html[data-toolbar-size="large"] #toolbar {
 html:is([data-toolbar-size="medium"], [data-toolbar-size="large"]) #toolbar .btn {
   height: var(--toolbar-button-height); width: auto; min-width: var(--toolbar-button-width);
 }
-html:is([data-toolbar-size="medium"], [data-toolbar-size="large"]) #toolbar .btn > svg:not(.daydaypdfLogo) {
+html:is([data-toolbar-size="medium"], [data-toolbar-size="large"]) #toolbar .btn > svg:not(.anfypdfLogo) {
   width: var(--toolbar-icon-size); height: var(--toolbar-icon-size);
 }
 html:is([data-toolbar-size="medium"], [data-toolbar-size="large"]) #toolbar .btn > i {
@@ -33,27 +33,27 @@ html[data-toolbar-display="labels"] #toolbar .btn > .lbl {
 html[data-toolbar-display="labels"] #toolbar .btn:has(> .lbl) {
   flex-direction: column; width: auto; min-width: var(--toolbar-label-width); padding: 5px 8px; gap: 4px;
 }
-html[data-toolbar-display="labels"] #toolbar .btn > :is(svg:not(.daydaypdfLogo), i) {
+html[data-toolbar-display="labels"] #toolbar .btn > :is(svg:not(.anfypdfLogo), i) {
   width: var(--toolbar-icon-size); height: var(--toolbar-icon-size); line-height: var(--toolbar-icon-size);
 }
 html[data-toolbar-display="labels"] #toolbar .btn > i {
   font-size: var(--toolbar-glyph-size);
 }
 #toolbar .btn > :is(svg, i) { flex-shrink: 0; }
-#toolbar > .dayday-language-toggle {
+#toolbar > .anfypdf-language-toggle {
   width: auto; min-width: var(--toolbar-button-width); height: var(--toolbar-button-height);
   margin: 0; padding: 0 6px; border-radius: 6px;
 }
-#toolbar .dayday-language-code {
+#toolbar .anfypdf-language-code {
   display: inline-flex; align-items: center; justify-content: center;
   min-width: var(--toolbar-icon-size); height: var(--toolbar-icon-size); flex-shrink: 0;
   font: 600 var(--toolbar-language-size)/1 system-ui, sans-serif; letter-spacing: 0;
 }
 #toolbar > .toolbarSpacer { flex: 1 0 48px; min-width: 48px; }
 #toolbar #btnSettings { margin-left: 16px; }
-#toolbar > .dayday-language-toggle + #btnSettings { margin-left: 8px; }
+#toolbar > .anfypdf-language-toggle + #btnSettings { margin-left: 8px; }
 #toolbar :is(#btnPdfUnlock, #btnSave, #btnSaveAs)[hidden], #closeDocOverlay #closeDocSave[hidden] { display: none !important; }
-#toolbar > .dayday-language-toggle:hover { color: var(--text); }
+#toolbar > .anfypdf-language-toggle:hover { color: var(--text); }
 @media (max-width: 768px) {
   #toolbar { --toolbar-button-height: 30px; --toolbar-button-width: 30px; }
 }

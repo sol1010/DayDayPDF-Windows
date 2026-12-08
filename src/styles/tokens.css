@@ -24,9 +24,9 @@
     flex-shrink: 0;
     vertical-align: -.12em;
     background-color: currentColor;
-    mask: var(--dayday-icon) center / contain no-repeat;
+    mask: var(--anfypdf-icon) center / contain no-repeat;
   }
-  /*__DAYDAY_ICON_MASKS__*/
+  /*__ANFYPDF_ICON_MASKS__*/
   html, body { height: 100%; overflow: hidden; }
 
    

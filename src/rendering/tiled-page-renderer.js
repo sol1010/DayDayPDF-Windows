@@ -237,7 +237,7 @@ export function createTiledPageRenderer({
         buildLinkLayer(wrap, page); repositionSearchHits(wrap);
       }
     } catch (error) {
-      if (error?.name !== 'RenderingCancelledException') reportError(error);
+      if (error?.name !== 'RenderingCancelledException') reportError(error, wrap);
       if (!stale()) delete wrap.dataset.rendered;
     }
     return true;

@@ -72,7 +72,7 @@ async function web(file){
   assert.equal(await page.locator('#prRange').inputValue(),'selected');assert.equal(await page.locator('#prPreviewTotal').innerText(),'2');
   await page.locator('#prPreviewNext').click();await preview(page,5);await page.locator('#prCancel').click();
   for(const lang of ['en','ja','vi','zh','ko']){
-   await page.evaluate(lang=>window.DaydayPDFI18n.setLanguage(lang,{route:false}),lang);await page.keyboard.press('Control+p');await preview(page,1);
+   await page.evaluate(lang=>window.anfyPDFI18n.setLanguage(lang,{route:false}),lang);await page.keyboard.press('Control+p');await preview(page,1);
    const label=await page.locator('#prPreviewPage').getAttribute('aria-label');assert.ok(label&&!/undefined|unidentified/.test(label));if(lang!=='ko')assert.doesNotMatch(label,/[가-힣]/);
    await page.locator('#prCancel').click();
   }
@@ -80,17 +80,17 @@ async function web(file){
  }finally{await browser.close();}
 }
 async function native(file){
- assert.equal(ps('@(Get-Process DaydayPDF,PdfEditor.Preview -ErrorAction SilentlyContinue).Count').trim(),'0','User editor running');
+ assert.equal(ps('@(Get-Process anfyPDF,DaydayPDF,PdfEditor.Preview -ErrorAction SilentlyContinue).Count').trim(),'0','User editor running');
  const recovery=path.join(process.env.LOCALAPPDATA,'SolPdfEditor/Preview/recovery-session.json'),prior=fs.existsSync(recovery)?fs.readFileSync(recovery):null;
  let child,browser;
  async function stop(){if(browser){await browser.close();browser=null;}if(child?.pid){ps(`$p=Get-Process -Id ${child.pid} -ErrorAction SilentlyContinue;if($p){$null=$p.CloseMainWindow()}`);for(let i=0;i<20&&child.exitCode===null;i++)await delay(250);if(child.exitCode===null)child.kill();for(let i=0;i<30&&child.exitCode===null;i++)await delay(100);child=null;}}
  async function start(){
-  child=spawn(process.env.PC_TEST_EXE||path.join(root,'tmp/pc-print-options/PdfEditor.Preview.exe'),['--open',file],{env:{...process.env,WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port=9942',WEBVIEW2_USER_DATA_FOLDER:path.join(out,'native-profile')},windowsHide:true,stdio:'ignore'});
+  child=spawn(process.env.PC_TEST_EXE||path.join(root,'tmp/pc-print-options/anfyPDF.exe'),['--open',file],{env:{...process.env,WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port=9942',WEBVIEW2_USER_DATA_FOLDER:path.join(out,'native-profile')},windowsHide:true,stdio:'ignore'});
   for(let i=0;i<90;i++){try{browser=await chromium.connectOverCDP('http://127.0.0.1:9942');break}catch{await delay(500)}}assert.ok(browser,'Native WebView');
   const context=browser.contexts()[0];for(let i=0;i<60&&!context.pages().length;i++)await delay(250);const page=context.pages()[0];await ready(page);return page;
  }
  try{
-  let page=await start();await page.evaluate(()=>window.DaydayPDFI18n.setLanguage('ko',{route:false}));await check(page,'native',true);
+  let page=await start();await page.evaluate(()=>window.anfyPDFI18n.setLanguage('ko',{route:false}));await check(page,'native',true);
   const stored=await page.evaluate(()=>JSON.parse(localStorage.getItem('pdfEditor.printOptions')));await stop();
   page=await start();await page.keyboard.press('Control+p');await preview(page,1);await page.waitForFunction(()=>!document.querySelector('#prPrinter').disabled);
   for(const [key,id] of Object.entries({printer:'prPrinter',copies:'prCopies',paper:'prPaper',color:'prColor',orientation:'prOrient',mode:'prMode',duplex:'prDuplex'}))assert.equal(await page.locator('#'+id).inputValue(),String(stored[key]),'relaunch '+key);

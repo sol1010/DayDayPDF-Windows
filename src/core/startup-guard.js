@@ -1,3 +1,26 @@
+export function createStartupReveal({ requestFrame, cancelFrame, reveal }) {
+  let frame = null, finished = false;
+  return function requestReveal(isPainted) {
+    if (finished) return;
+    if (frame !== null) cancelFrame(frame);
+    let paintedLastFrame = false;
+    function check() {
+      if (isPainted) {
+        const painted = isPainted();
+        if (!painted || !paintedLastFrame) {
+          paintedLastFrame = painted;
+          frame = requestFrame(check);
+          return;
+        }
+      }
+      finished = true;
+      reveal();
+    }
+    if (isPainted) frame = requestFrame(check);
+    else check();
+  };
+}
+
 export function waitForStartupContentReady({
   hasActiveContent,
   hasPaintedContent,

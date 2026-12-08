@@ -66,8 +66,8 @@ export function googleFontsFileUrl(cssText) {
 
 export function pdfEmbeddedFontName(definition, bold = false) {
   const asciiAlias = (definition?.aliases || []).find(value => /^[\x20-\x7e]+$/.test(value));
-  const family = String(definition?.googleFamily || asciiAlias || definition?.key || 'DaydayFont')
-    .replace(/[^A-Za-z0-9_-]+/g, '') || 'DaydayFont';
+  const family = String(definition?.googleFamily || asciiAlias || definition?.key || 'anfyFont')
+    .replace(/[^A-Za-z0-9_-]+/g, '') || 'anfyFont';
   return `${family}${bold ? '-Bold' : ''}`;
 }
 

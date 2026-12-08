@@ -31,15 +31,30 @@ public sealed class SingleInstanceCoordinator : IDisposable
 
     public bool TryBecomePrimary(LaunchRequest request)
     {
-        _mutex = new Mutex(initiallyOwned: false, MutexName, out bool createdNew);
-        if (createdNew)
+        string json = JsonSerializer.Serialize(request);
+        Exception? lastError = null;
+        for (int attempt = 0; attempt < 10; attempt++)
         {
-            _listenerTask = ListenAsync(_cancellation.Token);
-            return true;
+            var mutex = new Mutex(initiallyOwned: false, MutexName, out bool createdNew);
+            if (createdNew)
+            {
+                _mutex = mutex;
+                _listenerTask = ListenAsync(_cancellation.Token);
+                return true;
+            }
+            mutex.Dispose();
+            try
+            {
+                SendToPrimary(json);
+                return false;
+            }
+            catch (Exception error) when (error is IOException or TimeoutException)
+            {
+                lastError = error;
+                if (attempt < 9) Thread.Sleep(150);
+            }
         }
-
-        SendToPrimary(request);
-        return false;
+        throw new IOException("실행 중인 anfyPDF가 응답하지 않습니다. 잠시 후 다시 열어 주세요.", lastError);
     }
 
     private async Task ListenAsync(CancellationToken cancellationToken)
@@ -115,42 +130,25 @@ public sealed class SingleInstanceCoordinator : IDisposable
         catch (UnauthorizedAccessException) { return Connect(PipeDirection.Out); }
     }
 
-    private static void SendToPrimary(LaunchRequest request)
+    private static void SendToPrimary(string json)
     {
-        string json = JsonSerializer.Serialize(request);
-        Exception? lastError = null;
-
-        for (int attempt = 0; attempt < 10; attempt++)
+        using var client = ConnectToPrimary();
+        ShellWindowActivation.GrantToPipeServer(client.SafePipeHandle, out uint serverId);
+        using var writer = new StreamWriter(client, new UTF8Encoding(false))
         {
-            try
-            {
-                using var client = ConnectToPrimary();
-                ShellWindowActivation.GrantToPipeServer(client.SafePipeHandle, out uint serverId);
-                using var writer = new StreamWriter(client, new UTF8Encoding(false))
-                {
-                    AutoFlush = true
-                };
-                writer.WriteLine(json);
-                if (!client.CanRead) return;
-                try
-                {
-                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-                    using var reader = new StreamReader(client, Encoding.UTF8, leaveOpen: true);
-                    string? reply = reader.ReadLineAsync(timeout.Token).AsTask().GetAwaiter().GetResult();
-                    if (long.TryParse(reply, out long handle) && handle != 0)
-                        ShellWindowActivation.ActivateFromLauncher(serverId, new IntPtr(handle));
-                }
-                catch (Exception error) when (error is IOException or OperationCanceledException) { }
-                return;
-            }
-            catch (Exception error) when (error is IOException or TimeoutException)
-            {
-                lastError = error;
-                Thread.Sleep(150);
-            }
+            AutoFlush = true
+        };
+        writer.WriteLine(json);
+        if (!client.CanRead) return;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            using var reader = new StreamReader(client, Encoding.UTF8, leaveOpen: true);
+            string? reply = reader.ReadLineAsync(timeout.Token).AsTask().GetAwaiter().GetResult();
+            if (long.TryParse(reply, out long handle) && handle != 0)
+                ShellWindowActivation.ActivateFromLauncher(serverId, new IntPtr(handle));
         }
-
-        throw new InvalidOperationException("실행 중인 anfyPDF에 파일을 전달하지 못했습니다.", lastError);
+        catch (Exception error) when (error is IOException or OperationCanceledException) { }
     }
 
     public void Dispose()

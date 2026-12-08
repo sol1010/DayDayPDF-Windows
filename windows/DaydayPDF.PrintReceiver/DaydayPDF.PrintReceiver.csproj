@@ -6,7 +6,7 @@
     <TargetFramework>net10.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <AssemblyName>DaydayPDF.PrintReceiver</AssemblyName>
+    <AssemblyName>anfyPDF.PrintReceiver</AssemblyName>
     <Version>$(PreviewPackageVersion)</Version>
     <InformationalVersion>$(PreviewChannel) $(PreviewDisplayVersion)</InformationalVersion>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>

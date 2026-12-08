@@ -7,18 +7,18 @@
     <UseWPF>true</UseWPF><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>..\App.ico</ApplicationIcon>
-    <AssemblyName>DaydayPDF.Setup</AssemblyName>
+    <AssemblyName>anfyPDF.Setup</AssemblyName>
     <Version>$(PreviewPackageVersion)</Version><InformationalVersion>$(PreviewChannel) $(PreviewDisplayVersion)</InformationalVersion>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile><DebugType>none</DebugType>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\Shared\PrintInbox.cs" Link="PrintInbox.cs" />
-    <EmbeddedResource Include="$(ReceiverPath)" LogicalName="DaydayPDF.PrintReceiver.exe" Condition="'$(ReceiverPath)' != ''" />
-    <EmbeddedResource Include="$(PayloadPath)" LogicalName="DaydayPDF.exe" Condition="'$(PayloadPath)' != ''" />
+    <EmbeddedResource Include="$(ReceiverPath)" LogicalName="anfyPDF.PrintReceiver.exe" Condition="'$(ReceiverPath)' != ''" />
+    <EmbeddedResource Include="$(PayloadPath)" LogicalName="anfyPDF.exe" Condition="'$(PayloadPath)' != ''" />
     <EmbeddedResource Include="../artifacts/port-monitor/anfyPDF.PortMonitor.dll" LogicalName="anfyPDF.PortMonitor.dll" Condition="Exists('../artifacts/port-monitor/anfyPDF.PortMonitor.dll')" />
     <EmbeddedResource Include="InstallPrinter.ps1" LogicalName="InstallPrinter.ps1" />
-    <EmbeddedResource Include="..\PdfFile.ico" LogicalName="DaydayPDF.pdf.ico" />
+    <EmbeddedResource Include="..\PdfFile.ico" LogicalName="anfyPDF.pdf.ico" />
   </ItemGroup>
   <Target Name="RequirePortMonitor" BeforeTargets="PrepareForBuild" Condition="'$(PayloadPath)' != '' and !Exists('$(MSBuildProjectDirectory)/../artifacts/port-monitor/anfyPDF.PortMonitor.dll')">
     <Error Text="Build the anfyPDF port monitor before packaging the Windows installer." />

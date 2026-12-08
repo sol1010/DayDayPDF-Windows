@@ -1,16 +1,14 @@
    
   #appBootSplash {
     position: fixed; inset: 0; z-index: 10000; display: grid; place-items: center;
-    background: #0c0d0f; color: #fff; opacity: 1; visibility: visible;
-    transition: opacity .36s cubic-bezier(.2,.7,.2,1), visibility 0s linear .36s;
+    background: #121212; color: #fff; opacity: 1; visibility: visible;
   }
-  #appBootSplash.fadeOut { opacity: 0; visibility: hidden; pointer-events: none; }
   .appBootBrand {
     display: flex; flex-direction: column; align-items: center; width: min(310px, 54vw);
     user-select: none;
   }
-  .daydaypdfLogo { filter: none !important; text-shadow: none !important; box-shadow: none !important; }
-  #appBootSplash .daydaypdfLogo { display: block; width: 100%; height: auto; color: #fff; }
+  .anfypdfLogo { filter: none !important; text-shadow: none !important; box-shadow: none !important; }
+  #appBootSplash .anfypdfLogo { display: block; width: 100%; height: auto; color: #fff; }
   .appBootProgress {
     width: 168px; height: 3px; margin-top: 27px; overflow: hidden;
     border-radius: 999px; background: #30343a; opacity: 0; visibility: hidden;
@@ -30,7 +28,6 @@
   #appBootStatus { margin-top: 22px; color: #aeb4bd; font-size: 12.5px; }
   #appBootStatus:empty { display: none; }
   @media (prefers-reduced-motion: reduce) {
-    #appBootSplash { transition-duration: 0.01ms; }
     .appBootProgress span { animation-duration: 2s; }
   }
 
@@ -61,7 +58,7 @@
   #toolbar #btnHome {
     width: auto; min-width: 0; padding: 0 5px;
   }
-  #btnHome .daydaypdfLogo {
+  #btnHome .anfypdfLogo {
     display: block;
     width: auto;
     height: 12.5px;

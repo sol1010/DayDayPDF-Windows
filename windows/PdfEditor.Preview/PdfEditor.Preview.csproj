@@ -7,7 +7,7 @@
     <UseWPF>true</UseWPF>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <AssemblyName>PdfEditor.Preview</AssemblyName>
+    <AssemblyName>anfyPDF</AssemblyName>
     <RootNamespace>PdfEditor.Preview</RootNamespace>
     <Version>$(PreviewPackageVersion)</Version>
     <AssemblyVersion>$(PreviewPackageVersion)</AssemblyVersion>
@@ -30,6 +30,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="recovery-maintenance.js" LogicalName="recovery-maintenance.js" />
     <Compile Include="..\Shared\PrintInbox.cs" Link="PrintInbox.cs" />
     <PackageReference Include="bblanchon.PDFium.Win32" Version="160.0.8179" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4078.44" />

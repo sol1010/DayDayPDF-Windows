@@ -188,7 +188,7 @@ test('editor entry only assembles startup and UI module imports have no top-leve
   assert.match(main, /^import \{ mountEditorApp \} from '\.\/editor-app\.js';/);
   assert.equal((main.match(/^import\s/gm) || []).length, 1);
   assert.match(main, /await mountEditorApp\(\{/);
-  assert.match(main, /fadeOutBootSplash\(\)/);
+  assert.match(main, /finishBootSplash\(\)/);
 
   const modules = [
     '../../src/ui/editor/ui-controllers.js',

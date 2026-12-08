@@ -97,7 +97,8 @@
   38% { transform: translate3d(2%, -1.5%, 0) scale(1.1, 1.12); }
   72% { transform: translate3d(-1.5%, 2%, 0) scale(1.12, 1.09); }
 }
-:root[data-glass] :is(#main, #viewer) { background: transparent; }
+:root[data-glass] :is(#main, #viewer, .firstRead) { background: transparent; }
+:root[data-glass] #viewer:has(> .firstRead) > :not(.firstRead) { visibility: hidden; }
 :root[data-glass] :is(#toolbar, #tabbar, #statusbar, #sidebar, #searchBar) {
   background: var(--glass-shine), var(--glass-tint), var(--glass-surface);
   -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter);
@@ -125,14 +126,14 @@
 :root[data-glass] .thumb.current { outline-color: var(--cur); }
 :root[data-glass] .overlay { background: #30344514; }
 :root[data-glass] :is(.dialog, #ctxMenu, #tabMenu, #shapeMenu, #objMenu,
-  #textBar, #shapeTextBar, #drawingBar, #regionBar, #palettePop, #tabList, .fontPicker, .dayday-language-menu,
+  #textBar, #shapeTextBar, #drawingBar, #regionBar, #palettePop, #tabList, .fontPicker, .anfypdf-language-menu,
   #btnReaderChrome, #mobileButtonTip, #desktopTabTip) {
   background: var(--glass-shine), var(--glass-tint), var(--glass-dialog);
   -webkit-backdrop-filter: var(--glass-dialog-filter); backdrop-filter: var(--glass-dialog-filter);
   border-color: #ffffffcc; color: var(--text); box-shadow: var(--glass-shadow);
 }
 :root[data-glass] .dialog { border-radius: 24px; }
-:root[data-glass] :is(#ctxMenu, #tabMenu, #objMenu, .fontPicker, .dayday-language-menu) { border-radius: 16px; }
+:root[data-glass] :is(#ctxMenu, #tabMenu, #objMenu, .fontPicker, .anfypdf-language-menu) { border-radius: 16px; }
 :root[data-glass] .setSide { background: #ffffff24; }
 :root[data-glass] .setMain { background: transparent; }
 :root[data-glass] #setOverlay .setFooter { background: #ffffff30; }
@@ -171,7 +172,7 @@
   background: #fff; border-color: #30343b0a; color: var(--text); box-shadow: 0 2px 5px #22263014;
 }
 :root[data-glass] :is(#ctxMenu, #tabMenu, #objMenu, #shapeMenu) .mi:hover,
-:root[data-glass] .dayday-language-menu button:hover {
+:root[data-glass] .anfypdf-language-menu button:hover {
   background: #30343b0a; color: var(--text);
 }
 :root[data-glass] :is(select option, #prOverlay input[type=number]) {
@@ -221,7 +222,7 @@
 :root[data-theme="dark"][data-glass] .thumb.selected { background: #ffffff0c; border-color: #a5bad973; box-shadow: inset 0 1px 0 #ffffff14; }
 :root[data-theme="dark"][data-glass] .overlay { background: #070a1433; }
 :root[data-theme="dark"][data-glass] :is(.dialog, #ctxMenu, #tabMenu, #shapeMenu, #objMenu,
-  #textBar, #shapeTextBar, #drawingBar, #regionBar, #palettePop, #tabList, .fontPicker, .dayday-language-menu,
+  #textBar, #shapeTextBar, #drawingBar, #regionBar, #palettePop, #tabList, .fontPicker, .anfypdf-language-menu,
   #btnReaderChrome, #mobileButtonTip, #desktopTabTip) { border-color: #ffffff30; }
 :root[data-theme="dark"][data-glass] .setSide { background: #0000000c; }
 :root[data-theme="dark"][data-glass] #setOverlay .setFooter { background: #ffffff04; }
@@ -241,7 +242,7 @@
   background: #ffffff14; border-color: var(--border); box-shadow: 0 2px 7px #0002, inset 0 1px 0 #ffffff14;
 }
 :root[data-theme="dark"][data-glass] :is(#ctxMenu, #tabMenu, #objMenu, #shapeMenu) .mi:hover,
-:root[data-theme="dark"][data-glass] .dayday-language-menu button:hover { background: #ffffff0e; color: var(--text); }
+:root[data-theme="dark"][data-glass] .anfypdf-language-menu button:hover { background: #ffffff0e; color: var(--text); }
 :root[data-theme="dark"][data-glass] :is(select option, #prOverlay input[type=number]) { background: var(--glass-opaque); color-scheme: dark; }
 :root[data-theme="dark"][data-glass] :is(button, input, select, [tabindex]):focus-visible { outline-color: #99c1ffaa; }
 :root[data-theme="dark"][data-glass] #toast { background: #252a34f2; border-color: #ffffff30; }

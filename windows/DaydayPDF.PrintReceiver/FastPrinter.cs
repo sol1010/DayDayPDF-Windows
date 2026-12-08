@@ -270,7 +270,7 @@ internal static class FastPrinter
             read(source);
         }
         string template = PrintInbox.NewPath(job.Title);
-        string path = Path.Combine(PrintInbox.Root, Path.GetFileNameWithoutExtension(template)[..^49] + "_" + job.Submitted.ToLocalTime().ToString("yyyyMMdd_HHmmss") + "_" + job.Key + ".pdf");
+        string path = PrintInbox.PendingPath(Path.GetFileNameWithoutExtension(template)[..^49] + "_" + job.Submitted.ToLocalTime().ToString("yyyyMMdd_HHmmss") + "_" + job.Key + ".pdf");
         string staging = PrintStaging.New(path);
         void RestartConversion()
         {

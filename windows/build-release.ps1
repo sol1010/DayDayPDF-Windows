@@ -20,13 +20,13 @@ try {
         $setup = Join-Path $stage 'setup'
         Invoke-Checked dotnet (@('publish','PdfEditor.Preview/PdfEditor.Preview.csproj') + $common + @('--output',$app))
         Invoke-Checked dotnet (@('publish','DaydayPDF.PrintReceiver/DaydayPDF.PrintReceiver.csproj') + $common + @('--output',$receiver))
-        $payload = Join-Path $app 'PdfEditor.Preview.exe'
-        $receiverExe = Join-Path $receiver 'DaydayPDF.PrintReceiver.exe'
+        $payload = Join-Path $app 'anfyPDF.exe'
+        $receiverExe = Join-Path $receiver 'anfyPDF.PrintReceiver.exe'
         Invoke-Checked dotnet (@('publish','DaydayPDF.Setup/DaydayPDF.Setup.csproj') + $common + @("-p:PayloadPath=$payload","-p:ReceiverPath=$receiverExe",'--output',$setup))
         Copy-Item -LiteralPath $payload -Destination (Join-Path $out 'DayDayPDF.exe') -Force
-        Copy-Item -LiteralPath (Join-Path $setup 'DaydayPDF.Setup.exe') -Destination (Join-Path $out 'DayDayPDF.Setup.exe') -Force
+        Copy-Item -LiteralPath (Join-Path $setup 'anfyPDF.Setup.exe') -Destination (Join-Path $out 'DayDayPDF.Setup.exe') -Force
         Copy-Item -LiteralPath $payload -Destination (Join-Path $out 'anfyPDF.exe') -Force
-        Copy-Item -LiteralPath (Join-Path $setup 'DaydayPDF.Setup.exe') -Destination (Join-Path $out 'anfyPDF.Setup.exe') -Force
+        Copy-Item -LiteralPath (Join-Path $setup 'anfyPDF.Setup.exe') -Destination (Join-Path $out 'anfyPDF.Setup.exe') -Force
         $hashes = foreach ($name in @('anfyPDF.Setup.exe','anfyPDF.exe','DayDayPDF.Setup.exe','DayDayPDF.exe')) {
             $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $out $name)).Hash.ToLowerInvariant()
             "$hash  $name"

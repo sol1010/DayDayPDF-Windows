@@ -1,5 +1,5 @@
 import { build } from 'esbuild';
-import { cp, mkdir } from 'node:fs/promises';
+import { cp, mkdir, rm } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -16,13 +16,14 @@ export async function buildEditorTools(destination) {
   await build({ entryPoints: [resolve(root, 'src/workers/marked-recovery.js')],
     outfile: resolve(web, 'assets/editor-tools/marked-recovery.js'), bundle: true, minify: true,
     platform: 'browser', format: 'iife', target: 'es2022', legalComments: 'linked' });
+  await rm(resolve(web, 'licenses/DayDayPDF-GPL-3.0.txt'), { force: true });
   const copies = [
     ['node_modules/qpdf-run/src/worker.js', 'assets/qpdf/qpdf-worker.js'],
     ['node_modules/qpdf-run/vendor/qpdf/lib/qpdf.js', 'assets/qpdf/qpdf.js'],
     ['node_modules/qpdf-run/vendor/qpdf/lib/qpdf.wasm', 'assets/qpdf/qpdf.wasm'],
     ['assets/ocr', 'assets/ocr'],
     ['assets/document-licenses', 'licenses/document-tools'],
-    ['LICENSE', 'licenses/DayDayPDF-GPL-3.0.txt'],
+    ['LICENSE', 'licenses/anfyPDF-GPL-3.0.txt'],
     ['THIRD_PARTY_NOTICES.txt', 'THIRD_PARTY_NOTICES.txt'],
     ['node_modules/tesseract.js/dist/tesseract.esm.min.js', 'assets/ocr/tesseract.esm.min.js'],
     ['node_modules/tesseract.js/dist/worker.min.js', 'assets/ocr/worker.min.js'],

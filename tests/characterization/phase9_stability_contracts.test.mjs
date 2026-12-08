@@ -29,7 +29,7 @@ test('phase 9 retires the legacy entry without changing the explicit mount bound
   assert.match(main, /const editorMode = 'desktop-view'/);
   assert.match(main, /await mountEditorApp\(\{[\s\S]*mode: editorMode/);
   assert.match(main, /await Promise\.resolve\(window\.pdfEditorStartupPromise\)/);
-  assert.match(main, /bootSplash\.classList\.add\('fadeOut'\)/);
+  assert.match(main, /'pdf-editor-dismiss-boot-splash', finishBootSplash, \{ once: true \}/);
   assert.match(editorApp, /export async function mountEditorApp\(\{ mode = 'desktop-view' \} = \{\}\)/);
   assert.doesNotMatch(main + editorApp, /legacy-app|mountLegacyEditor/);
 });

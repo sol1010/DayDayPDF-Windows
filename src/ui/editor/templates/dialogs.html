@@ -127,15 +127,13 @@
           <div class="setSectionLabel">종료 후 다시 열기</div>
           <div style="border:1px solid var(--border); border-radius:8px; padding:10px 12px">
             <div style="color:var(--dim); font-size:11.5px; line-height:1.7; margin-bottom:8px">
-              <b>이어서 작업</b>은 열어 둔 PDF를 이 컴퓨터에 임시 저장해 두고 다음 실행 때 묻지 않고 모두 다시 엽니다.
-              <b>전부 닫기</b>는 <b style="color:var(--danger)">작업물을 임시 저장하지 않습니다</b> — 저장하지 않은 편집 내용은
-              종료와 함께 사라지고, 다음 실행은 빈 화면으로 시작합니다 (서버로는 전송되지 않음).
+              비정상 종료된 작업은 다음 실행 때 복구 탭으로 열립니다. 탭을 직접 닫거나 앱을 정상 종료하면 해당 복구 사본을 삭제합니다.
             </div>
             <div class="row" style="margin:0 0 8px; gap:10px">
               <label style="width:86px; flex-shrink:0">앱 종료 후</label>
               <select id="setStartupMode" style="flex:1">
-                <option value="resume">이어서 작업 — 임시 저장 후 다음 실행 때 모두 자동으로 열기</option>
-                <option value="blank">전부 닫기 — 임시 저장 안 함 · 다음 실행은 빈 화면</option>
+                <option value="resume">저장된 PDF 다시 열기</option>
+                <option value="blank">빈 화면으로 시작</option>
               </select>
             </div>
             <div class="row" style="justify-content:space-between; align-items:center; margin:0; gap:10px">

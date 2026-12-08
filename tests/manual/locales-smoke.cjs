@@ -26,7 +26,7 @@ try{const ctx=await b.newContext({viewport:{width:1280,height:900},locale:'ko-KR
   assert.equal(await p.evaluate(()=>window.__canvasBefore===document.querySelector('#pg0 canvas')),true);
  }
  assert.equal(await p.locator('#btnDraw .lbl').innerText(),'Vẽ');
- const p2=await ctx.newPage();await p2.goto('http://127.0.0.1:9954/view.html');await p2.waitForFunction(()=>window.DaydayPDFI18n);
+ const p2=await ctx.newPage();await p2.goto('http://127.0.0.1:9954/view.html');await p2.waitForFunction(()=>window.anfyPDFI18n);
  await p2.waitForFunction(()=>window.pdfEditorStartupPromise);await p2.evaluate(async()=>{await window.pdfEditorStartupPromise;window.dispatchEvent(new Event('pdf-editor-dismiss-boot-splash'))});await p2.locator('#appBootSplash').waitFor({state:'hidden'});
  assert.equal(await p2.locator('html').getAttribute('lang'),'vi');
  await p2.locator('[data-language-toggle]').click();await p2.locator('[role=menuitemradio][data-language=ja]').click();

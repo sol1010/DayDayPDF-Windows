@@ -351,7 +351,10 @@ export async function writeInlineLines(lines,value,options){
       pdf.setFontAndSize(name,p.size),pdf.setCharacterSpacing(draw.tracking),
       pdf.setTextMatrix(a/sy,bb/sy,c/sy,d/sy,draw.x,draw.y),pdf.showText(font.encodeText(draw.text)),pdf.endText(),pdf.popGraphicsState());
   }
-  if(patches.length)page.node.delete(pdf.PDFName.of('DaydayPDFOCRVisualEdits'));
+  if (patches.length) {
+    page.node.delete(pdf.PDFName.of('anfyPDFOCRVisualEdits'));
+    page.node.delete(pdf.PDFName.of('DaydayPDFOCRVisualEdits'));
+  }
   for (const [font,record] of metadata) await options.retainMetadata(out,font,record);
   const prepared=await out.save({useObjectStreams:false});
   return withDocument(prepared,(F,M,doc)=>{
@@ -408,7 +411,7 @@ export function createInlineTextEditor(api){
     if(api.sourceCovers(face,text)){
       const chars=new Set(text);
       try{
-        const name='DaydayInline'+crypto.randomUUID().replaceAll('-','');
+        const name='anfyInline'+crypto.randomUUID().replaceAll('-','');
         const original=await new FontFace(name,face.bytes,{weight:String(face.weight),
           style:face.italic?'italic':'normal',unicodeRange:Array.from(chars,ch=>'U+'+ch.codePointAt(0).toString(16)).join(',') || 'U+0-10FFFF'}).load();
         document.fonts.add(original);faces.push({original,face,chars});family=JSON.stringify(name)+','+fallback;

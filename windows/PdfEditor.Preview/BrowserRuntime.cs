@@ -18,6 +18,7 @@ internal static class BrowserRuntime
 
     private static Task<CoreWebView2Environment> CreateEnvironmentAsync()
     {
+        Environment.SetEnvironmentVariable("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "FF121212");
         string userDataFolder = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "SolPdfEditor",

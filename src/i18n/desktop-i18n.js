@@ -1,5 +1,5 @@
 import { EXTRA_TRANSLATIONS } from './extra-locales.js';
-const STORAGE_KEY = 'daydaypdf.language';
+const STORAGE_KEY = 'anfypdf.language';
 const KOREAN = /[가-힣]/;
 
 const EXACT = new Map(Object.entries({
@@ -55,7 +55,7 @@ const EXACT = new Map(Object.entries({
   '새 버전 확인 중…': 'Checking for updates…',
   '설치 파일 다운로드 중…': 'Downloading the installer…',
   '사용 가능한 새 버전이 없습니다.': 'No newer release is available.',
-  '다운로드 완료 · 앱을 닫으면 설치합니다.': 'Downloaded. The update will install when you exit.',
+  '다운로드 완료 · 앱을 닫으면 설치 후 다시 열립니다.': 'Downloaded. The app will update and reopen when you exit.',
   '업데이트를 확인하지 못했습니다. 다시 시도하세요.': 'Could not check for an update. Try again.',
   '설치본에서 사용할 수 있습니다.': 'Available in the installed Windows app.',
   '자동 (원본 크기)': 'Automatic (original page size)',
@@ -838,6 +838,11 @@ const FRAGMENTS = Object.entries({
   '종료와 함께 사라지고, 다음 실행은 빈 화면으로 시작합니다': 'are discarded when you close the app, and the next session starts empty',
   '서버로는 전송되지 않음': 'not sent to a server',
   '앱 종료 후': 'After closing the app',
+  '저장된 PDF 다시 열기': 'Reopen saved PDFs',
+  '빈 화면으로 시작': 'Start with a blank window',
+  '다음 실행은 빈 화면으로 시작합니다': 'The next session will start with a blank window.',
+  '다음 실행 때 저장된 PDF를 다시 엽니다': 'Saved PDFs will reopen next time.',
+  '비정상 종료된 작업은 다음 실행 때 복구 탭으로 열립니다. 탭을 직접 닫거나 앱을 정상 종료하면 해당 복구 사본을 삭제합니다.': 'After an unexpected exit, work reopens in recovery tabs. Closing a tab or quitting normally removes its recovery copy.',
   '이어서 작업 — 임시 저장 후 다음 실행 때 모두 자동으로 열기': 'Continue — temporarily save and reopen everything automatically next time',
   '핸들을 한 번 눌러 활성화한 뒤 드래그합니다.': 'Tap a handle once to activate it, then drag.',
   '같은 핸들이나 다른 곳을 누르면 해제되며, 대각선 핸들은 가로세로 비율을 유지합니다.': 'Tap the same handle or elsewhere to deactivate it; diagonal handles preserve the aspect ratio.',
@@ -1256,7 +1261,7 @@ function closeMenu(focus = false) {
 function openMenu(button) {
   if (menu) { closeMenu(true); return; }
   menu = document.createElement('div');
-  menu.id = 'dayday-language-menu'; menu.className = 'dayday-language-menu';
+  menu.id = 'anfypdf-language-menu'; menu.className = 'anfypdf-language-menu';
   menu.dataset.i18nIgnore = ''; menu.setAttribute('role', 'menu');
   menu.setAttribute('aria-label', languageLabels[currentLanguage]);
   for (const language of SUPPORTED_LANGUAGES) {
@@ -1290,7 +1295,7 @@ function ensureToggle() {
   let button = document.querySelector('[data-language-toggle]');
   if (!button) {
     button = document.createElement('a');
-    button.className = 'dayday-language-toggle';
+    button.className = 'anfypdf-language-toggle';
     button.dataset.languageToggle = '';
     const editorSettings = document.querySelector('#btnSettings');
     if (editorSettings) editorSettings.before(button);
@@ -1302,7 +1307,7 @@ function ensureToggle() {
     button.setAttribute('role', 'button'); button.tabIndex = 0;
     button.setAttribute('aria-haspopup', 'menu');
     button.setAttribute('aria-expanded', 'false');
-    button.setAttribute('aria-controls', 'dayday-language-menu');
+    button.setAttribute('aria-controls', 'anfypdf-language-menu');
     button.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); openMenu(button); });
     button.addEventListener('keydown', event => {
       if ([' ', 'Enter', 'ArrowDown'].includes(event.key)) { event.preventDefault(); event.stopPropagation(); openMenu(button); }
@@ -1317,7 +1322,7 @@ function updateToggle() {
   button.textContent = languageCodes[currentLanguage];
   if (button.closest('#toolbar')) {
     button.classList.add('btn');
-    const code = document.createElement('span'); code.className = 'dayday-language-code'; code.textContent = button.textContent;
+    const code = document.createElement('span'); code.className = 'anfypdf-language-code'; code.textContent = button.textContent;
     const label = document.createElement('span'); label.className = 'lbl'; label.textContent = languageLabels[currentLanguage];
     button.replaceChildren(code, label);
   }
@@ -1332,20 +1337,20 @@ export function setLanguage(language, { persist = false } = {}) {
   updateMetadata(currentLanguage);
   updateToggle();
   document.documentElement.dataset.language = currentLanguage;
-  window.dispatchEvent(new CustomEvent('daydaypdf:languagechange', { detail: { language: currentLanguage } }));
+  window.dispatchEvent(new CustomEvent('anfypdf:languagechange', { detail: { language: currentLanguage } }));
 }
 
 function initialLanguage() {
   const forced = document.documentElement.dataset.daydayLanguage;
   if (forced) return normalizeLanguage(forced);
-  try { const stored = localStorage.getItem(STORAGE_KEY); if (stored) return normalizeLanguage(stored); } catch {}
+  try { const stored = localStorage.getItem(STORAGE_KEY) ?? localStorage.getItem('daydaypdf.language'); if (stored) return normalizeLanguage(stored); } catch {}
   return normalizeLanguage(navigator.languages?.[0] || navigator.language || 'en');
 }
 
 function installStyles() {
   if (!document.querySelector('[data-language-style="custom"]')) {
     const style = document.createElement('style');
-    style.textContent = `.dayday-language-toggle{appearance:none;display:inline-flex;align-items:center;justify-content:center;flex:none;width:24px;min-width:24px;height:26px;margin:0;padding:0;border:0;border-radius:0;background:none;box-shadow:none;color:inherit;opacity:.72;text-decoration:none;font:600 11px/1 system-ui,sans-serif;letter-spacing:.04em;cursor:pointer}.dayday-language-toggle:hover{opacity:1}.dayday-language-toggle:focus-visible{outline:2px solid #4c8dff;outline-offset:2px}body>.dayday-language-toggle{position:fixed;z-index:30;top:14px;right:18px}.site-header-inner>.dayday-language-toggle,.main-topbar>.dayday-language-toggle{margin-left:auto}#toolbar>.dayday-language-toggle{margin-right:0}`;
+    style.textContent = `.anfypdf-language-toggle{appearance:none;display:inline-flex;align-items:center;justify-content:center;flex:none;width:24px;min-width:24px;height:26px;margin:0;padding:0;border:0;border-radius:0;background:none;box-shadow:none;color:inherit;opacity:.72;text-decoration:none;font:600 11px/1 system-ui,sans-serif;letter-spacing:.04em;cursor:pointer}.anfypdf-language-toggle:hover{opacity:1}.anfypdf-language-toggle:focus-visible{outline:2px solid #4c8dff;outline-offset:2px}body>.anfypdf-language-toggle{position:fixed;z-index:30;top:14px;right:18px}.site-header-inner>.anfypdf-language-toggle,.main-topbar>.anfypdf-language-toggle{margin-left:auto}#toolbar>.anfypdf-language-toggle{margin-right:0}`;
     document.head.append(style);
   }
   if (!document.querySelector('[data-language-menu-style]')) {
@@ -1362,9 +1367,9 @@ function installDialogTranslation() {
 }
 
 function start() {
-  if (window.DaydayPDFI18n) return;
+  if (window.anfyPDFI18n) return;
   installStyles(); installDialogTranslation();
-  window.DaydayPDFI18n = Object.freeze({
+  window.anfyPDFI18n = Object.freeze({
     get language() { return currentLanguage; }, setLanguage,
     t: (value, language = currentLanguage) => translateUiText(value, language),
     setText: setLocalizedText, setAttribute: setLocalizedAttribute,

@@ -248,7 +248,7 @@ export async function matchOcrRasterFont(model, { hint, fonts, fetchFont, fontki
           score /= count;
           if (!best || score < best.score) best = { key, weight, bold: weight >= 600, font, record, score, match: 'visual' };
         }
-      } catch (error) { console.warn(`[DaydayPDF:OCR font] ${key}`, error); }
+      } catch (error) { console.warn(`[anfyPDF:OCR font] ${key}`, error); }
     }
     await new Promise(resolve => setTimeout(resolve, 0));
   }

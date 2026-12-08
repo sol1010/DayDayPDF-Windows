@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const templatePath = resolve(root, 'src', 'PDF편집기.template.html');
-const brandLogoPath = resolve(root, 'src', 'assets', 'daydaypdf-wordmark.svg');
+const brandLogoPath = resolve(root, 'src', 'assets', 'anfypdf-wordmark.svg');
 const mainPath = resolve(root, 'src', 'main.js');
 const editorAppPath = resolve(root, 'src', 'editor-app.js');
 const stylePaths = Object.freeze([
@@ -26,7 +26,7 @@ const inlineRoots = Object.freeze({
 });
 const marker = '/*__PDF_EDITOR_APP__*/';
 const styleMarker = '/*__PDF_EDITOR_STYLES__*/';
-const brandLogoMarker = '<!--__DAYDAYPDF_WORDMARK__-->';
+const brandLogoMarker = '<!--__ANFYPDF_WORDMARK__-->';
 
 function importedNames(list, specifier) {
   return list.split(',').map(part => part.trim()).filter(Boolean).map(name => {
@@ -167,15 +167,20 @@ export async function renderEditorHtml({ appVersion = null } = {}) {
   if (template.split(brandLogoMarker).length !== 3)
     throw new Error('HTML 템플릿 로고 marker 개수가 올바르지 않습니다');
 
+  const startupTheme = await build({
+    entryPoints: [resolve(root, 'src/ui/startup-theme.js')], bundle: true,
+    format: 'iife', target: 'es2022', minify: true, write: false,
+  });
+  template = template.replace('/*__STARTUP_THEME__*/', () => startupTheme.outputFiles[0].text);
   const styles = (await Promise.all(stylePaths.map(path => readFile(path, 'utf8')))).join('');
-  const icons = await readFile(resolve(root, 'src/assets/dayday-icons.svg'), 'utf8');
+  const icons = await readFile(resolve(root, 'src/assets/anfypdf-icons.svg'), 'utf8');
   const masks = Array.from(icons.matchAll(/<symbol id="([\w-]+)" viewBox="0 0 24 24">(.+?)<\/symbol>/g),
     ([, name, drawing]) => {
       const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">' + drawing + '</svg>';
-      return '.fa-' + name + ' { --dayday-icon: url("data:image/svg+xml,' + encodeURIComponent(svg) + '"); }';
+      return '.fa-' + name + ' { --anfypdf-icon: url("data:image/svg+xml,' + encodeURIComponent(svg) + '"); }';
     });
   if (!masks.length) throw new Error('No toolbar icons found');
-  template = template.replace(styleMarker, styles.replace('/*__DAYDAY_ICON_MASKS__*/', masks.join('\n')));
+  template = template.replace(styleMarker, styles.replace('/*__ANFYPDF_ICON_MASKS__*/', masks.join('\n')));
   template = template.replaceAll(brandLogoMarker, (await readFile(brandLogoPath, 'utf8')).trim());
   for (const [templateMarker, path] of Object.entries(editorTemplatePaths)) {
     if (template.split(templateMarker).length !== 2)

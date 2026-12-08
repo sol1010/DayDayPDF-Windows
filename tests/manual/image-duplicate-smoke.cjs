@@ -14,6 +14,47 @@ const hook = String.raw`window.imageCopyProbe={
  },
  async raster(){let data;const p=clonePage(editorStore.pages[0]);await rasterOutput.render([p],{scale:editorStore.zoom},async c=>{data=c.toDataURL();});return data;},
  async duplicate(indexes){const t=performance.now();const r=await makeRasterSource(indexes,{openDocument:false});await fetch('/result.pdf',{method:'POST',body:r.bytes});return {ms:performance.now()-t,bytes:r.bytes.length,limited:r.limited,quality:r.qualityLabel};},
+ async measure() {
+  const pages = editorStore.pages;
+  const indexes = Array.from({length: Math.min(3, pages.length)}, (_, i) => i);
+  const started = performance.now();
+  await duplicateAsImage(indexes);
+  const elapsed = Math.round(performance.now() - started);
+  const inserted = pages[indexes.length], source = sources.get(inserted.src);
+  if (source.doc.numPages !== indexes.length || indexes.some((_, i) => pages[indexes.length + i].src !== inserted.src || pages[indexes.length + i].idx !== i))
+    throw new Error('Unexpected duplicate page sequence');
+  async function sample(pdfPage) {
+    const viewport = pdfPage.getViewport({scale: 1}), canvas = document.createElement('canvas');
+    canvas.width = Math.round(viewport.width); canvas.height = Math.round(viewport.height);
+    const ctx = canvas.getContext('2d', {willReadFrequently: true});
+    try {
+      await pdfPage.render({canvasContext: ctx, viewport}).promise;
+      return [[.11,.67],[.375,.67],[.24,.70]].map(([x,y]) =>
+        Array.from(ctx.getImageData(Math.floor(x*canvas.width), Math.floor(y*canvas.height), 1, 1).data).slice(0,3));
+    } finally { canvas.width = canvas.height = 0; }
+  }
+  const pixels = await sample(await source.doc.getPage(1));
+  const base = pages[0], background = await sample(await sources.get(base.src).doc.getPage(base.idx+1));
+  for (const [i, rgb] of [[0,[0,255,255]], [1,[0,0,255]], [2,background[2]]]) {
+    if (rgb.some((value,c) => Math.abs(value-pixels[i][c])>12)) throw Error('Flipped or erased fragment mismatch: '+i);
+  }
+  await fetch('/result.pdf', {method: 'POST', body: source.bytes});
+  return {elapsed, count: indexes.length, quality: $('setDupQ').value, bytes: source.bytes.length};
+ },
+ async seedFragment() {
+  const p = editorStore.pages[0], w = 70, h = 40;
+  const pdf = await PDFDocument.create(), piece = pdf.addPage([w,h]);
+  piece.drawRectangle({x:0,y:0,width:w,height:h,color:rgb(0,1,1)});
+  piece.drawRectangle({x:0,y:0,width:5,height:h,color:rgb(0,0,1)});
+  const bytes = await pdf.save(), id = ++srcSeq, loading = openPdfDocument(bytes.slice());
+  sources.set(id,{bytes,doc:await loading.promise,loading,visibleSize:[w,h],name:'fragment.pdf'});
+  const object = {type:'img',data:p.texts[0].data,fx:.10,fy:.63,fw:.28,fh:.14,clipOpaque:true,clipFragment:true,
+    clipSrc:id,clipIdx:0,clipRotation:0,clipBox:[0,0,w,h],flipX:true};
+  const view = await getViewport(p,1);
+  object.clipErasures = [fragmentStroke(object,view.width,view.height,
+    [[(object.fx+object.fw/2)*view.width,(object.fy+object.fh/2)*view.height]],{sw:12,tip:'round'})];
+  p.texts.push(object);
+ },
  async transactions(){
   const before=JSON.stringify(editorStore.pages.map(clonePage)),count=editorStore.pages.length,history=editorStore.undoStack.length;
   await duplicateAsImage([0]); const added=editorStore.pages[1], source=sources.get(added.src);
@@ -58,7 +99,11 @@ const server = http.createServer((req, res) => {
   await page.addInitScript(hosted=>{localStorage.setItem('pdfEditor.startupMode','blank');localStorage.setItem('pdfEditor.tutorialSeen','1');const h=[];if(hosted)Object.defineProperty(window.chrome,'webview',{value:{addEventListener(t,f){if(t==='message')h.push(f);},removeEventListener(){},postMessage(m){if(m.type==='view-ready')queueMicrotask(()=>h.forEach(f=>f({data:{cmd:'dismiss-boot-splash'}})));}}});},!process.env.COPY_WEB);
   await page.goto('http://127.0.0.1:'+server.address().port+'/view.html');await page.locator('#appBootSplash').waitFor({state:'hidden'});await page.locator('#fileInput').setInputFiles(input);await page.waitForFunction(()=>imageCopyProbe.count()>0&&document.querySelector('#pg0')?.dataset.rendered);
   const results=[];
-  if(process.env.COPY_TRANSACTIONS){
+  if(process.argv.includes('--measure-duplicate')) {
+   await page.evaluate(async () => { await imageCopyProbe.seed('normal'); await imageCopyProbe.seedFragment(); });
+   const result = await page.evaluate(() => imageCopyProbe.measure());
+   results.push(result);console.log(JSON.stringify(result));
+  }else if(process.env.COPY_TRANSACTIONS){
    await page.evaluate(()=>imageCopyProbe.seed('normal'));const transaction=await page.evaluate(()=>imageCopyProbe.transactions());
    results.push(transaction);console.log(JSON.stringify(transaction));for(const [key,value] of Object.entries(transaction))assert.equal(value,true,key);
   }else if(process.env.COPY_BENCH){
@@ -66,7 +111,7 @@ const server = http.createServer((req, res) => {
    await monitor.begin();const stages=await page.evaluate(i=>imageCopyProbe.duplicate(i),process.env.COPY_BENCH.split(',').map(Number));const resources=await monitor.end();results.push({stages,resources});console.log(JSON.stringify({stages,peakWorkingSet:resources.peakWorkingSetBytes,peakPrivate:resources.peakPrivateBytes,averageCpu:resources.averageCpuPercent}));
   }else{
    const {PNG}=require(path.join(path.dirname(process.env.PLAYWRIGHT_MODULE),'pngjs'));
-   function bounds(bytes,color){const png=PNG.sync.read(bytes),points=[];for(let y=0;y<png.height;y++)for(let x=0;x<png.width;x++){const i=(y*png.width+x)*4;if(color==='img'?png.data[i]>200&&png.data[i+1]<80&&png.data[i+2]>200:png.data[i]<80&&png.data[i+1]>75&&png.data[i+1]<175&&png.data[i+2]<80)points.push([x,y]);}return points.length?{left:Math.min(...points.map(p=>p[0])),top:Math.min(...points.map(p=>p[1])),right:Math.max(...points.map(p=>p[0])),bottom:Math.max(...points.map(p=>p[1])),count:points.length}:null;}
+   function bounds(bytes,color){const png=PNG.sync.read(bytes),points=[];for(let y=0;y<png.height;y++)for(let x=0;x<png.width;x++){const i=(y*png.width+x)*4;if(color==='img'?png.data[i]>200&&png.data[i+1]<80&&png.data[i+2]>200:png.data[i+1]>75&&png.data[i+1]>png.data[i]+55&&png.data[i+1]>png.data[i+2]+55)points.push([x,y]);}return points.length?{left:Math.min(...points.map(p=>p[0])),top:Math.min(...points.map(p=>p[1])),right:Math.max(...points.map(p=>p[0])),bottom:Math.max(...points.map(p=>p[1])),count:points.length}:null;}
    for(const scene of [{mode:'normal'},{mode:'crop'},{mode:'rotation'},{mode:'resize'},
     {mode:'normal',name:'korean',textStyle:{text:'추가 글자 위치 확인 ABCDEFGHIJ',font:'spoqa',align:'center',bold:true}},
     {mode:'normal',name:'mirror',textStyle:{rot:33,flipX:true,flipY:true}},

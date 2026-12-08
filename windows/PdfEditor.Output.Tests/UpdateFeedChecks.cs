@@ -28,8 +28,11 @@ internal static class UpdateFeedChecks
 
     internal static async Task Run()
     {
-        var current = new Version(26, 11, 24, 2);
-        var next = new Version(26, 11, 24, 3);
+        var current = new Version(26, 12, 8, 6);
+        var next = new Version(27, 0, 1, 0);
+        if (DesktopUpdates.DisplayVersion(current) != "26.12.08.6" || DesktopUpdates.DisplayVersion(next) != "0.1" ||
+            DesktopUpdates.DisplayVersion(new Version(27, 0, 1, 1)) != "0.1.1")
+            throw new Exception("Incorrect release label");
         var tag = "v" + next;
         byte[] content = Encoding.UTF8.GetBytes("DayDayPDF update test");
         string digest = Convert.ToHexString(SHA256.HashData(content)).ToLowerInvariant();
@@ -56,6 +59,10 @@ internal static class UpdateFeedChecks
         if (!output.ToArray().SequenceEqual(content) || release.Version != next) throw new Exception("Unexpected payload");
         if (await feed.LatestAsync(next, default) != null || await feed.LatestAsync(new Version(30,0,0,0), default) != null)
             throw new Exception("Downgrade offered");
+        tag = "v" + current;
+        json = Metadata();
+        if (await feed.LatestAsync(next, default) != null) throw new Exception("Legacy release offered to 0.1");
+        tag = "v" + next;
         foreach (var flags in new[] { (true, false), (false, true) }) {
             json = Metadata(flags.Item1, flags.Item2);
             if (await feed.LatestAsync(current, default) != null) throw new Exception("Unpublished version offered");
@@ -127,7 +134,7 @@ internal static class UpdateFeedChecks
         }));
         bool Launch(ProcessStartInfo start)
         {
-            if (start.FileName != Path.Combine(cache.FullName, "DayDayPDF.Setup.exe") ||
+            if (start.FileName != Path.Combine(cache.FullName, "anfyPDF.Setup.exe") ||
                 !start.ArgumentList.SequenceEqual(new[] { "--manual-after-exit", Environment.ProcessId.ToString() }))
                 throw new Exception("Wrong manual installer command");
             launches++;
@@ -178,7 +185,7 @@ internal static class UpdateFeedChecks
                 throw new Exception("Cached installer incorrectly reported as downloading");
             updates.Exit(normal: true);
             if (downloads != 1 || launches != 0) throw new Exception("Manual download installed on exit");
-            File.WriteAllBytes(Path.Combine(cache.FullName, "DayDayPDF.Setup.exe"), [0]);
+            File.WriteAllBytes(Path.Combine(cache.FullName, "anfyPDF.Setup.exe"), [0]);
             if (updates.StartManualInstaller() || launches != 0) throw new Exception("Tampered installer launched");
             Expect("install-failed");
             await updates.Check(download: true);

@@ -228,8 +228,8 @@ export const createPageRenderer = ({
           delete wrap.dataset.rendered;
           if (error?.name === 'RenderingCancelledException') {
             if ((wrap._retry || 0) <= 2) enqueue(wrap);
-          } else reportError(error);
-        } else if (error?.name !== 'RenderingCancelledException') reportError(error);
+          } else reportError(error, wrap);
+        } else if (error?.name !== 'RenderingCancelledException') reportError(error, wrap);
       } finally { temporary.width = temporary.height = 0; }
       return;
     }
@@ -277,8 +277,8 @@ export const createPageRenderer = ({
           delete wrap.dataset.rendered;
           if (error?.name === 'RenderingCancelledException') {
             if ((wrap._retry || 0) <= 2) enqueue(wrap);
-          } else reportError(error);
-        } else if (error?.name !== 'RenderingCancelledException') reportError(error);
+          } else reportError(error, wrap);
+        } else if (error?.name !== 'RenderingCancelledException') reportError(error, wrap);
         return;
       } finally {
         if (wrap._task === fastTask) wrap._task = null;
@@ -325,8 +325,8 @@ export const createPageRenderer = ({
         delete wrap.dataset.rendered;
         if (error?.name === 'RenderingCancelledException') {
           if ((wrap._retry || 0) <= 2) enqueue(wrap);
-        } else reportError(error);
-      } else if (error?.name !== 'RenderingCancelledException') reportError(error);
+        } else reportError(error, wrap);
+      } else if (error?.name !== 'RenderingCancelledException') reportError(error, wrap);
       return;
     } finally {
       if (wrap._task === task) wrap._task = null;

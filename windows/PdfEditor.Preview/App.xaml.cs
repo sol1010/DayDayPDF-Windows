@@ -16,16 +16,25 @@ public partial class App : Application
         LaunchRequest request = LaunchRequest.Parse(e.Args);
         _singleInstance = new SingleInstanceCoordinator();
 
-        if (!_singleInstance.TryBecomePrimary(request))
+        try
         {
-            Shutdown();
+            if (!_singleInstance.TryBecomePrimary(request))
+            {
+                Shutdown();
+                return;
+            }
+        }
+        catch (System.IO.IOException error)
+        {
+            MessageBox.Show(error.Message, PdfEditor.Preview.MainWindow.ProductName, MessageBoxButton.OK, MessageBoxImage.Warning);
+            Shutdown(1);
             return;
         }
 
         IReadOnlyList<DesktopRecoveryTab> recoveryTabs =
-            request.Files.Length == 0 && !request.Action.Equals("merge", StringComparison.OrdinalIgnoreCase)
-                ? DesktopRecoveryStore.LoadTabs()
-                : Array.Empty<DesktopRecoveryTab>();
+            DesktopRecoveryStore.LoadTabs()
+                .Where(tab => !tab.ReopenFromFile || (request.Files.Length == 0 &&
+                    !request.Action.Equals("merge", StringComparison.OrdinalIgnoreCase))).ToArray();
         bool needsHostTab = recoveryTabs.Count == 0 &&
             (request.Files.Length != 1 || request.Action.Equals("merge", StringComparison.OrdinalIgnoreCase));
         var window = new MainWindow(createInitialTab: needsHostTab, recoveryTabs: recoveryTabs);

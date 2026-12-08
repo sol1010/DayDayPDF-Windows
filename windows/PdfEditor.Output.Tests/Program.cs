@@ -16,6 +16,7 @@ internal static class Program
         if (args is ["--print-cancel"]) { CheckPendingPrintCancellation().GetAwaiter().GetResult(); return 0; }
         if (args is ["--preview-memory"]) { CheckPreviewMemory(); return 0; }
         if (args is ["--spool-read"]) { SpoolReadChecks.Run().GetAwaiter().GetResult(); return 0; }
+        if (args is ["--pdf-open-with"]) { PdfOpenWithChecks.Run(); return 0; }
         if (args is ["--update-feed"]) { UpdateFeedChecks.Run().GetAwaiter().GetResult(); return 0; }
         if (args is ["--verify-public-release", var version]) { UpdateFeedChecks.VerifyPublic(Version.Parse(version)).GetAwaiter().GetResult(); return 0; }
         if (args.Length > 0 && args[0].StartsWith("--shell-activation", StringComparison.Ordinal)) return ShellActivationChecks.Run(args);
