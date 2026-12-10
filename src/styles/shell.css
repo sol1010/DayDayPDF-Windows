@@ -38,6 +38,8 @@
     padding: 4px 8px; background: var(--panel); border-bottom: 1px solid var(--border);
     user-select: none; text-shadow: none;
   }
+  :root[data-theme="white"] :is(#toolbar, #drawingBar) { border-bottom: 0; }
+  :root[data-theme="white"] #statusbar { border-top: 0; }
   #toolbar::-webkit-scrollbar { display: none; }
   #toolbar .sep { width: 1px; height: 20px; background: var(--border); margin: 0 4px; flex-shrink: 0; }
   .btn {
@@ -52,9 +54,6 @@
     background: transparent; border-color: transparent;
     height: 26px; min-width: 28px; padding: 0 6px; justify-content: center;
   }
-  #toolbar .btn > .fal, #toolbar .btn > .fab {
-    width: 16px; text-align: center; font-size: 14px;
-  }
   #toolbar #btnHome {
     width: auto; min-width: 0; padding: 0 5px;
   }
@@ -66,12 +65,6 @@
     flex: none;
     filter: none;
   }
-  #toolbar .toolbarConnectorIcon,
-  #toolbar .toolbarRegionCopyIcon {
-    width: 16px; height: 16px; fill: none; stroke: currentColor;
-    stroke-width: 1.35; stroke-linecap: round; stroke-linejoin: round;
-  }
-  #toolbar .toolbarRegionCopyIcon .regionSelectFrame { stroke-dasharray: 2 1.7; }
    
   .desktopResizeZone { display: none; }
   html[data-editor-mode="desktop-view"] .desktopResizeZone {
@@ -89,6 +82,10 @@
   .desktopResizeBottomLeft { left: 0; cursor: nesw-resize; }
   .desktopResizeBottomRight { right: 0; cursor: nwse-resize; }
   .btn:hover:not(:disabled) { background: #38404a; border-color: #4a545f; }
+  :root[data-theme="white"] .btn:not(.primary, .danger, .active):hover:enabled {
+    background: #fff; border-color: #aeb4bc;
+  }
+  :root[data-theme="white"] :is(#btnThumbs, #btnTabList):hover { background: #fff; border-color: #aeb4bc; }
   .btn:disabled { opacity: .4; cursor: default; }
   .btn.primary { background: var(--accent2); border-color: var(--accent2); color: #fff; }
   .btn.primary:hover:not(:disabled) { background: var(--accent); }

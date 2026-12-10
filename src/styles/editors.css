@@ -258,6 +258,10 @@
     z-index: 4; pointer-events: none; box-sizing: border-box;
   }
   .origGhost.hov { border-color: rgba(128,128,128,.65); background: rgba(128,128,128,.08); }
+  .origSelectionLayer {
+    position: absolute; inset: 0; z-index: 5; pointer-events: none;
+  }
+  .origSelectionLayer > .origBox { pointer-events: auto; }
   .origBox {
     position: absolute; border: none; outline: 1.5px solid var(--accent); background: rgba(80,140,255,.05);
     z-index: 5; box-sizing: border-box; cursor: move; border-radius: 2px;

@@ -2049,6 +2049,7 @@ export const EXTRA_TRANSLATIONS = {
     "Tối",
     "深色"
   ],
+  "White": ["ホワイト", "Trắng", "纯白"],
   "Light": [
     "ライト",
     "Sáng",

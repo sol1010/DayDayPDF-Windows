@@ -1,29 +1,26 @@
  
 #toolbar {
   --toolbar-button-height: 26px; --toolbar-button-width: 28px; --toolbar-language-size: 11px;
-  --toolbar-icon-size: 16px; --toolbar-glyph-size: 14px;
+  --toolbar-icon-size: 16px;
   --toolbar-label-height: 44px; --toolbar-label-size: 11px; --toolbar-label-width: 44px;
 }
 html[data-toolbar-size="medium"] #toolbar {
   --toolbar-language-size: 13px;
   --toolbar-button-height: 36px; --toolbar-button-width: 38px;
-  --toolbar-icon-size: 20px; --toolbar-glyph-size: 18px;
+  --toolbar-icon-size: 20px;
   --toolbar-label-height: 54px; --toolbar-label-size: 12px; --toolbar-label-width: 52px;
 }
 html[data-toolbar-size="large"] #toolbar {
   --toolbar-language-size: 15px;
   --toolbar-button-height: 46px; --toolbar-button-width: 48px;
-  --toolbar-icon-size: 24px; --toolbar-glyph-size: 22px;
+  --toolbar-icon-size: 24px;
   --toolbar-label-height: 64px; --toolbar-label-size: 12px; --toolbar-label-width: 60px;
 }
 html:is([data-toolbar-size="medium"], [data-toolbar-size="large"]) #toolbar .btn {
   height: var(--toolbar-button-height); width: auto; min-width: var(--toolbar-button-width);
 }
-html:is([data-toolbar-size="medium"], [data-toolbar-size="large"]) #toolbar .btn > svg:not(.anfypdfLogo) {
-  width: var(--toolbar-icon-size); height: var(--toolbar-icon-size);
-}
-html:is([data-toolbar-size="medium"], [data-toolbar-size="large"]) #toolbar .btn > i {
-  width: var(--toolbar-icon-size); font-size: var(--toolbar-glyph-size);
+#toolbar .btn > i {
+  width: var(--toolbar-icon-size); height: var(--toolbar-icon-size); flex: none;
 }
  
 html[data-toolbar-display="labels"] #toolbar .btn { height: var(--toolbar-label-height); }
@@ -33,13 +30,6 @@ html[data-toolbar-display="labels"] #toolbar .btn > .lbl {
 html[data-toolbar-display="labels"] #toolbar .btn:has(> .lbl) {
   flex-direction: column; width: auto; min-width: var(--toolbar-label-width); padding: 5px 8px; gap: 4px;
 }
-html[data-toolbar-display="labels"] #toolbar .btn > :is(svg:not(.anfypdfLogo), i) {
-  width: var(--toolbar-icon-size); height: var(--toolbar-icon-size); line-height: var(--toolbar-icon-size);
-}
-html[data-toolbar-display="labels"] #toolbar .btn > i {
-  font-size: var(--toolbar-glyph-size);
-}
-#toolbar .btn > :is(svg, i) { flex-shrink: 0; }
 #toolbar > .anfypdf-language-toggle {
   width: auto; min-width: var(--toolbar-button-width); height: var(--toolbar-button-height);
   margin: 0; padding: 0 6px; border-radius: 6px;

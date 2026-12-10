@@ -90,7 +90,7 @@ public partial class MainWindow : Window
     private readonly Queue<LaunchRequest> _pendingRequests = new();
     private bool _drainingLaunchRequests;
     private bool _restoringDesktopTabs;
-    private readonly Dictionary<string, (TabSession Session, TaskCompletionSource<string> Completion)> _pendingCloseConfirmations = new();
+    private readonly Dictionary<string, (TabSession Session, TaskCompletionSource<string> Completion, TaskCompletionSource<bool> Shown)> _pendingCloseConfirmations = new();
     private readonly Dictionary<string, (TabSession Session, TaskCompletionSource<bool> Completion)> _pendingCloseSaves = new();
     private readonly HashSet<Guid> _closingTabs = new();
     private readonly HashSet<Guid> _discardedCloseTabs = new();
@@ -654,7 +654,7 @@ public partial class MainWindow : Window
             {
                 if (GetInt32(root, "apiVersion") != HostApiVersion) return;
                 string? requestedTheme = GetString(root, "theme");
-                if (requestedTheme is "dark" or "light")
+                if (requestedTheme is "dark" or "light" or "white")
                     ApplyEditorThemeAcrossWindows(requestedTheme);
                 return;
             }
@@ -764,6 +764,14 @@ public partial class MainWindow : Window
             {
                 if (GetInt32(root, "apiVersion") != HostApiVersion) return;
                 DesktopRecoveryStore.OpenFolder();
+                return;
+            }
+
+            if (type == "close-prompt-shown")
+            {
+                string? id = GetString(root, "requestId");
+                if (id is not null && _pendingCloseConfirmations.TryGetValue(id, out var prompt) && prompt.Session == session)
+                    prompt.Shown.TrySetResult(true);
                 return;
             }
 
@@ -901,7 +909,7 @@ public partial class MainWindow : Window
             if (type == "clipboard-put-done")
             {
                 string? requestId = GetString(root, "requestId");
-                if (requestId is not null) ShellClipboardBroker.CommitPut(session, requestId);
+                if (requestId is not null) ShellClipboardBroker.CommitPut(session, requestId, root);
                 return;
             }
 
@@ -1599,7 +1607,9 @@ public partial class MainWindow : Window
         SelectOnlyNativeTab(session);
         if (_activeSession != session) ActivateSession(session);
         else EnsureNativeTabVisible(session);
-        bool canSaveInPlace = await CanSaveInPlaceAsync(session);
+        bool canSaveInPlace = false;
+        try { canSaveInPlace = await CanSaveInPlaceAsync(session).WaitAsync(TimeSpan.FromSeconds(3)); }
+        catch (TimeoutException) { }
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         if (_activeSession != session || session.Owner != this || !session.ViewReady) return false;
 
@@ -1608,7 +1618,8 @@ public partial class MainWindow : Window
         if (!fileName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) fileName += ".pdf";
         string requestId = Guid.NewGuid().ToString("N");
         var completion = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pendingCloseConfirmations[requestId] = (session, completion);
+        var shown = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pendingCloseConfirmations[requestId] = (session, completion, shown);
         SendHostCommand(session, new
         {
             cmd = "confirm-close", apiVersion = HostApiVersion, requestId,
@@ -1617,6 +1628,15 @@ public partial class MainWindow : Window
         });
         try
         {
+            await Task.WhenAny(completion.Task, shown.Task, Task.Delay(TimeSpan.FromSeconds(5)));
+            if (session.Owner != this || _activeSession != session) return false;
+            if (!completion.Task.IsCompleted && !shown.Task.IsCompleted)
+            {
+                SendHostCommand(session, new { cmd = "dismiss-close-confirmation", requestId });
+                string prompt = $"{fileName}\n\n편집 화면이 응답하지 않습니다. 변경 사항을 저장하지 않고 닫을까요?";
+                return MessageBox.Show(this, prompt, ProductTitle, MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+            }
             string choice = await completion.Task;
             if (session.Owner != this || _activeSession != session) return false;
             if (choice is "save" or "save-as")
@@ -3176,20 +3196,23 @@ public partial class MainWindow : Window
 
     private void ApplyEditorTheme(string theme)
     {
-        bool light = theme == "light";
-        _editorTheme = light ? "light" : "dark";
-        SetChromeBrush("ChromeBackgroundBrush", light ? "#E8EAED" : "#1E2227");
-        SetChromeBrush("ChromeTabBrush", light ? "#E9ECF0" : "#292E35");
-        SetChromeBrush("ChromeSelectedTabBrush", light ? "#DDE7F7" : "#334252");
-        SetChromeBrush("ChromeActiveTabBrush", light ? "#F7F8FA" : "#262B31");
+        bool white = theme == "white";
+        bool light = white || theme == "light";
+        _editorTheme = theme;
+        Resources["ActiveTabIndicatorVisibility"] = white ? Visibility.Visible : Visibility.Collapsed;
+        string Surface(string lightColor, string darkColor) => white ? "#FFFFFF" : light ? lightColor : darkColor;
+        SetChromeBrush("ChromeBackgroundBrush", Surface("#E8EAED", "#1E2227"));
+        SetChromeBrush("ChromeTabBrush", Surface("#E9ECF0", "#292E35"));
+        SetChromeBrush("ChromeSelectedTabBrush", Surface("#DDE7F7", "#334252"));
+        SetChromeBrush("ChromeActiveTabBrush", Surface("#F7F8FA", "#262B31"));
         SetChromeBrush("ChromeBorderBrush", light ? "#CDD3DA" : "#3C444E");
         SetChromeBrush("ChromeStrongBorderBrush", light ? "#B8C0C9" : "#59626D");
-        SetChromeBrush("ChromeTabSeparatorBrush", light ? "#8F98A3" : "#69737E");
+        SetChromeBrush("ChromeTabSeparatorBrush", white ? "#D8DADD" : light ? "#8F98A3" : "#69737E");
         SetChromeBrush("ChromeTextBrush", light ? "#4F5963" : "#C7CCD3");
         SetChromeBrush("ChromeActiveTextBrush", light ? "#1F2328" : "#FFFFFF");
         SetChromeBrush("ChromeHoverBrush", light ? "#DDE1E6" : "#2D333B");
         SetChromeBrush("ChromePressedBrush", light ? "#CED4DA" : "#4A515B");
-        SetChromeBrush("ChromeMenuBrush", light ? "#F7F8FA" : "#292E35");
+        SetChromeBrush("ChromeMenuBrush", Surface("#F7F8FA", "#292E35"));
         SetChromeBrush("ChromeMenuHoverBrush", light ? "#E9ECF0" : "#414852");
         SetChromeBrush("ChromeWindowBorderBrush", light ? "#CDD3DA" : "#111418");
         SetChromeBrush("ChromeAccentBrush", light ? "#2F6FE0" : "#5EA2E8");

@@ -15,7 +15,7 @@ import {
 } from './core/config.js';
 import { hexA, hexToRgbComponents, opOf } from './core/color.js';
 import {
-  constrainPolylineVertex, cropSelectionRectFromPoints, cropToViewportPoints, normRotation, objRotation, pagePtToFrac, pageFracToPt, pageRectToDispRect,
+  constrainPolylineVertex, cropSelectionRectFromPoints, cropToViewportPoints, normRotation, objRotation, pagePtToFrac, pageFracToPt, pageRectToDispRect, selectionPasteMatrix,
   pdfPointBounds, pdfRectToViewport, regionPdfBounds, resizedCropGeometry, rotateScreenDelta, rotateScreenPoint, unrotFrac,
   rotatePolylinePoints, tappedCropSelectionRect,
 } from './core/geometry.js';
@@ -93,7 +93,10 @@ import { createEditorSecurity } from './features/document-tools/editor-security.
 import { createSearchViewFeature } from './features/search-view/search-view.js';
 import { createOverlayEditorFeature } from './features/overlay-editor/overlay-editor.js';
 import { createImageHandlingFeature } from './features/image-handling/image-handling.js';
-import { pdfObjectBounds, transformPdfObject } from './features/original-editor/object-bounds.js';
+import { wrapPageShadings } from './features/original-editor/clipboard-shadings.js';
+import { spreadsheetRows } from './features/original-editor/spreadsheet-rows.js';
+import { copyMarkupAnnotations } from './features/original-editor/clipboard-selection.js';
+import { pdfObjectBounds, transformPdfObject, importPageObjects, pageObjectTypes } from './features/original-editor/object-bounds.js';
 import { readOriginalTextFace, installedTextFace, sourceCovers } from './features/original-editor/pdf-text-face.js';
 import { readPageGlyphFonts } from './features/original-editor/page-glyph-fonts.js';
 import { splitPageTextColumns } from './features/original-editor/text-columns.js';
@@ -1265,8 +1268,9 @@ async function sendDraggedDocsToPeer(documentIds, target) {
 
 let mgItems = [];
 let mgPendingItems = [];
+const pendingClipboardSources = new Set();
 function sweepSources() {
-  const used = new Set();
+  const used = new Set(pendingClipboardSources);
   const collect = list => collectSourceRefs(list, used);  
   editorStore.documents.forEach(d => {
     collect(d.pages);
@@ -4640,7 +4644,7 @@ async function origPickHit(k, hit, additive) {
     ? selected.filter(s => !group.has(id(s)))
     : [...selected,...members.filter(s => !existing.has(id(s)))],true);
 }
-function copyMixedOverlayObjects(objects, page = editorStore.pages[selText.k]) {
+function copyMixedOverlayObjects(objects, page) {
   if (!objects.length) return [];
   const selected = connectedDeletionSet(page.texts, objects);
   const copy = {texts: page.texts.filter(o => selected.has(o)).map(o => {
@@ -4698,6 +4702,7 @@ async function moveOriginalSelection(k, dx, dy) {
   } finally { mixedOperationPending = false; }
 }
 let pendingOriginalMove = null;
+const pendingOriginalPastes = new Map();
 function queueOriginalMove(k, dx, dy) {
   if (pendingOriginalMove) {
     if (pendingOriginalMove.matches()) {
@@ -4735,8 +4740,8 @@ function queueOriginalMove(k, dx, dy) {
   return batch.done;
 }
 function pendingObjectEdits() {
-  if (!pendingOriginalMove && !pendingErasures) return null;
-  return Promise.all([pendingOriginalMove?.done, eraserQueue]);
+  if (!pendingOriginalMove && !pendingErasures && !pendingOriginalPastes.size) return null;
+  return Promise.all([pendingOriginalMove?.done, eraserQueue, ...pendingOriginalPastes.values()]);
 }
 
 function toggleObjectMultiSelection(k, object, mark) {
@@ -6279,7 +6284,7 @@ const objectClipboardItems = value => !value ? [] : isObjectBundle(value) ? valu
 function makeObjectClipboardValue(page, object, selection = [object]) {
   if (!page || !object) return null;
   const objects = selection.length > 1
-    ? copyMixedOverlayObjects(selection) : copyConnectedObjectBundle(page, object, createConnectorId);
+    ? copyMixedOverlayObjects(selection, page) : copyConnectedObjectBundle(page, object, createConnectorId);
   const picked = connectedDeletionSet(page.texts, selection);
   const primaryIndex = selection.length > 1
     ? Math.max(0, page.texts.filter(item => picked.has(item)).indexOf(object)) : 0;
@@ -6487,15 +6492,10 @@ async function copyObj(cut) {
   if (desktopViewMode) {
     const finishBusy = beginClipboardBusy(cut ? '오브젝트 잘라내기 준비 중...' : '오브젝트 복사 준비 중...');
     try {
-      const markerWrite = syncClipMarker(CLIP_OBJ);
-      const packet = await serializeObjectForWebClipboard(candidate);
-      await markerWrite;
-      await putShellClipboard(packet, {
-        kind: 'object-v1', count: objectClipboardItems(candidate).length,
-        operation: cut ? 'cut' : 'copy', sourceTab: desktopTabToken,
-        sourceDocument,
-      });
+      const office = await prepareOfficeClipboard(editorStore.pages[selected.k],officeOverlaySelection());
+      const exported = await commitDesktopObjectClipboard(candidate,cut,sourceDocument,office);
       objClip = candidate;
+      if (!exported) return notifyInternalCopy(cut);
       if (cut && selText === selected) objDo((object, objects) => removeObjectClipboardSource(object, objects, sourceSelection));
       toast('오브젝트 ' + (cut ? '잘라내기' : '복사') + '됨 — 다른 창에도 붙여넣을 수 있습니다');
       return true;
@@ -6551,6 +6551,84 @@ function movePastedObjectsToPoint(objects, primaryIndex, point) {
   translateObjectBundle(objects, primaryIndex, point.x - x, point.y - y,
     Math.max(0, 1 - (+primary.fw || .02)), Math.max(0, 1 - (+primary.fh || .02)));
 }
+async function pasteOriginalSelection(k, target, selection, overlays) {
+  const p = target.page, src = p.src, idx = p.idx, blank = p.blank;
+  const pageState = () => JSON.stringify([p.rot,p.resize,p.crop,p.blank]);
+  const initialState = pageState();
+  const valid = () => validObjectPasteTarget(k,target) && !activeDocLocked() &&
+    p.src === src && p.idx === idx && pageState() === initialState;
+  if (!valid()) return false;
+  const viewport = await getViewport(p,1);
+  const {view,rT} = blank ? { view:[0,0,...blank], rT:0 } : await origView(p);
+  const sx = selection.frame.width / viewport.width, sy = selection.frame.height / viewport.height;
+  const anchor = target.point || { x:selection.fx + .03, y:selection.fy + .03 };
+  const left = Math.max(0,Math.min(anchor.x,1-selection.fw*sx));
+  const top = Math.max(0,Math.min(anchor.y,1-selection.fh*sy));
+  const matrix = selectionPasteMatrix(selection,p,view,rT,viewport,left,top);
+  const dest = await PDFDocument.create();
+  if (blank) dest.addPage(blank);
+  else {
+    const [page] = await dest.copyPages(await originalEditLib(src),[idx]);
+    dest.addPage(page);
+  }
+  let first, bytes;
+  const copy = sources.get(selection.clipSrc);
+  if (!copy) throw new Error('복사한 원본 개체를 찾지 못했습니다.');
+  if (selection.annotations) {
+    const original = await pdfLib.raw.PDFDocument.load(copy.bytes,{updateMetadata:false});
+    first = copyMarkupAnnotations(pdfLib.raw,dest,dest.getPage(0),original,selection.clipIdx,matrix);
+    bytes = await dest.save();
+  } else {
+    bytes = await withPdfiumDoc(await dest.save(), (F,M,doc) => withPdfiumDoc(copy.bytes,(_,__,source) => {
+      const page = F.FPDF_LoadPage(doc,0);
+      if (!page) throw new Error('붙여넣을 페이지를 열지 못했습니다.');
+      let expected, annotationCount;
+      try {
+        first = importPageObjects(F,doc,page,source,selection.clipIdx,matrix);
+        expected = pageObjectTypes(F,page);
+        annotationCount = F.FPDFPage_GetAnnotCount(page);
+      } finally { F.FPDF_ClosePage(page); }
+      const output = savePdfiumCopy(F,M,doc);
+      return verifiedObjectPage(output,expected,annotationCount);
+    }));
+  }
+  if (!valid()) return false;
+  for (const obj of overlays) {
+    for (const key of ['fx','x1','x2','connectorControlX','connectorBendX'])
+      if (Number.isFinite(obj[key])) obj[key] = left + (obj[key]-selection.fx)*sx;
+    for (const key of ['fy','y1','y2','connectorControlY','connectorBendY'])
+      if (Number.isFinite(obj[key])) obj[key] = top + (obj[key]-selection.fy)*sy;
+    if (Number.isFinite(obj.fw)) obj.fw *= sx;
+    if (Number.isFinite(obj.fh)) obj.fh *= sy;
+    if (obj.type === 'polyline') obj.points = obj.points.map(([x,y]) =>
+      [left+(x-selection.fx)*sx,top+(y-selection.fy)*sy]);
+  }
+  const snap = makeSnap();
+  if (!await origSwapSource(p,bytes,valid)) return false;
+  p.idx = 0;
+  if (blank) { delete p.blank; p.rot = 0; }
+  p.texts.push(...overlays);
+  pushSnap(snap);
+  if (!origMode) setOrigMode(true);
+  else origClearSel();
+  const wrap = document.getElementById('pg'+k);
+  if (wrap) {
+    delete wrap.dataset.origGhosts;
+    syncPageConnectors(p,wrap.clientWidth || 1,wrap.clientHeight || 1);
+    positionMarks(wrap,p);
+    enqueueRender(wrap);
+  }
+  scheduleThumbRefresh(k);
+  origDecorateVisible();
+  const pastedSource = p.src;
+  const hits = selection.annotations ? await origAnnots(p) : await origObjects(p);
+  if (validObjectPasteTarget(k,target) && p.src === pastedSource && origMode) {
+    await origSelect(k,hits.filter(hit => (selection.annotations ? hit.a : hit.i) >= first));
+    if (overlays.length && wrap) selectPastedObjectBundle(k,overlays,0,wrap,true);
+  }
+  return true;
+}
+
 function pasteObj(k, target = captureObjectPasteTarget(k)) {
   if (!objClip || !validObjectPasteTarget(k, target)) return false;
   if (activeDocLocked()) { lockNotice(); return; }
@@ -6560,6 +6638,15 @@ function pasteObj(k, target = captureObjectPasteTarget(k)) {
       : [detachedObjectCopy(objClip)],
   };
   rekeyPageConnections(transferPage, createConnectorId);
+  if (transferPage.texts[0]?.type === 'original-selection') {
+    const [selection,...overlays] = transferPage.texts;
+    const previous = pendingOriginalPastes.get(target.page) || Promise.resolve();
+    const paste = previous.catch(() => {}).then(() => pasteOriginalSelection(k,target,selection,overlays));
+    pendingOriginalPastes.set(target.page,paste);
+    return paste.finally(() => {
+      if (pendingOriginalPastes.get(target.page) === paste) pendingOriginalPastes.delete(target.page);
+    });
+  }
   const primaryIndex = Math.max(0, Math.min(transferPage.texts.length - 1, objClip.primaryIndex || 0));
   if (target.point) movePastedObjectsToPoint(transferPage.texts, primaryIndex, target.point);
   else translateObjectBundle(transferPage.texts, primaryIndex, .03, .03);
@@ -6594,19 +6681,263 @@ async function origCopyAsObject(k, sel, p = editorStore.pages[k]) {
   return null;                                  
 }
 
+async function verifiedObjectPage(bytes,types,annotationCount) {
+  return withPdfiumDoc(bytes,(F,M,doc) => {
+    const pg = F.FPDF_LoadPage(doc,0);
+    if (!pg) throw new Error('편집한 PDF 페이지를 다시 열지 못했습니다.');
+    try {
+      const actual = pageObjectTypes(F,pg);
+      if (actual.length !== types.length || actual.some((type,i) => type !== types[i]) ||
+          F.FPDFPage_GetAnnotCount(pg) !== annotationCount)
+        throw new Error('개체의 원래 형식을 보존할 수 없어 작업을 중단했습니다.');
+    } finally { F.FPDF_ClosePage(pg); }
+    return bytes;
+  });
+}
+
+async function selectedPageBytes(p, indices, annotations, hasShading) {
+  let input = originalEditBytes(sources.get(p.src).bytes), index = p.idx;
+  if (hasShading) {
+    const isolated = await PDFDocument.create();
+    const [page] = await isolated.copyPages(await originalEditLib(p.src),[index]);
+    isolated.addPage(page);
+    if (wrapPageShadings(pdfLib.raw,isolated,page)) input = await isolated.save();
+    else {
+      const runtime = await loadPdfTools();
+      const normalized = await pdfLib.raw.PDFDocument.load(await runtime.externalizeInlineImages(await isolated.save()));
+      if (!wrapPageShadings(pdfLib.raw,normalized,normalized.getPage(0)))
+        throw new Error('그라데이션과 이미지의 원본을 분리하지 못했습니다.');
+      input = await normalized.save();
+    }
+    index = 0;
+  }
+  return withPdfiumDoc(input,(F,M,source) => {
+    const doc = F.FPDF_CreateNewDocument();
+    if (!doc) throw new Error('클립보드 PDF를 만들지 못했습니다.');
+    try {
+      if (!F.FPDF_ImportPages(doc,source,String(index + 1),0)) throw new Error('복사할 페이지를 가져오지 못했습니다.');
+      const pg = F.FPDF_LoadPage(doc,0);
+      if (!pg) throw new Error('복사할 페이지를 열지 못했습니다.');
+      try {
+        for (let i=F.FPDFPage_CountObjects(pg)-1; i>=0; i--) {
+          if (!annotations && indices.has(i)) continue;
+          const object = F.FPDFPage_GetObject(pg,i);
+          if (!object || !F.FPDFPage_RemoveObject(pg,object)) throw new Error('선택 범위를 분리하지 못했습니다.');
+          F.FPDFPageObj_Destroy(object);
+        }
+        for (let i=F.FPDFPage_GetAnnotCount(pg)-1; i>=0; i--) {
+          if (annotations && indices.has(i)) continue;
+          if (!F.FPDFPage_RemoveAnnot(pg,i)) throw new Error('선택 범위 밖의 주석을 분리하지 못했습니다.');
+        }
+        if ((annotations ? F.FPDFPage_GetAnnotCount(pg) : F.FPDFPage_CountObjects(pg)) !== indices.size ||
+            !F.FPDFPage_GenerateContent(pg)) throw new Error('선택한 개체를 모두 복사하지 못했습니다.');
+      } finally { F.FPDF_ClosePage(pg); }
+      return savePdfiumCopy(F,M,doc);
+    } finally { F.FPDF_CloseDocument(doc); }
+  });
+}
+
+function officeOverlaySelection() {
+  return selectedObjectEntries().map(({obj,mark}) => {
+    const page = mark.closest('.pageWrap').getBoundingClientRect(), box = mark.getBoundingClientRect();
+    return {obj:{...obj}, rect:{l:(box.left-page.left)/page.width,t:(box.top-page.top)/page.height,w:box.width/page.width,h:box.height/page.height}};
+  });
+}
+
+function officePictureFrame(rect, width, height) {
+  const x=Math.max(0, rect.l*width-1), y=Math.max(0, rect.t*height-1);
+  const w=Math.min(width,(rect.l+rect.w)*width+1)-x, h=Math.min(height,(rect.t+rect.h)*height+1)-y;
+  if (!(w>0 && h>0)) return null;
+  const scale=Math.min(3,4096/Math.max(w,h),Math.sqrt(5000000/(w*h)));
+  return {x,y,w,h,scale,pixelsW:Math.max(1,Math.ceil(w*scale)),pixelsH:Math.max(1,Math.ceil(h*scale))};
+}
+
+function officeStraightRule(canvas, box) {
+  const w=canvas.width,h=canvas.height,horizontal=w>h;
+  const along=horizontal?w:h,across=horizontal?h:w;
+  if (along<12 || along<6*across || across>80) return null;
+  const data=canvas.getContext('2d').getImageData(0,0,w,h).data;
+  const mass=new Float64Array(along), moment=new Float64Array(along);
+  let color=-1,first=along,last=-1,peak=0;
+  for (let i=0;i<along;i++) for (let j=0;j<across;j++) {
+    const k=(horizontal?j*w+i:i*w+j)*4, a=data[k+3];
+    if (!a) continue;
+    const rgb=(data[k]<<16)|(data[k+1]<<8)|data[k+2];
+    if (color<0) color=rgb;
+    if (rgb!==color && a>16) return null;
+    mass[i]+=a/255; moment[i]+=(j+.5)*a/255;
+    first=Math.min(first,i);last=i;peak=Math.max(peak,mass[i]);
+  }
+  if (last-first<10 || !peak) return null;
+  const middle=(first+last)>>1,center=moment[middle]/mass[middle];
+  if (!Number.isFinite(center)) return null;
+  for (let i=first+2;i<last-1;i++) {
+    if (mass[i]<peak*.87 || Math.abs(moment[i]/mass[i]-center)>.35) return null;
+  }
+  const t=peak/box.scale, length=(last-first+1)/box.scale;
+  return {horizontal,color:'#'+color.toString(16).padStart(6,'0'),
+    x:box.x+(horizontal?first:center-peak/2)/box.scale,y:box.y+(horizontal?center-peak/2:first)/box.scale,
+    w:horizontal?length:t,h:horizontal?t:length};
+}
+
+function readOfficePdfText(F,M,page,textPage,index,selection) {
+  if (selection.type!==1 || selection.isA) return '';
+  let text=selection.ocrItem?.str || '';
+  if (!text && textPage) {
+    const obj=F.FPDFPage_GetObject(page,index), n=F.FPDFTextObj_GetText(obj,textPage,0,0);
+    if (n>2) {
+      const ptr=M.wasmExports.malloc(n);
+      try {
+        F.FPDFTextObj_GetText(obj,textPage,ptr,n);
+        text=new TextDecoder('utf-16le').decode(M.HEAPU8.subarray(ptr,ptr+n)).replace(/\0+$/g,'');
+      } finally { M.wasmExports.free(ptr); }
+    }
+  }
+  return /[\uFFFD\u0000-\u0008\u000e-\u001f]/u.test(text) ? '' : text;
+}
+
+function notifyInternalCopy(cut) {
+  toast(cut ? 'anfyPDF 안에서 복사했습니다. 원본은 유지했습니다.' : 'anfyPDF 안에서 붙여넣을 수 있습니다. Excel용 복사는 완료되지 않았습니다.', 4200);
+  return true;
+}
+
+async function prepareOfficeClipboard(...args) {
+  try { return await officeClipboardSelection(...args); }
+  catch (error) { console.warn('Office clipboard', error); return null; }
+}
+
+async function officeClipboardSelection(page, overlays, fragment = null, selections = []) {
+  const {width,height}=await getViewport(page,1);
+  const parts=[], pictures=[];
+  let pngBytes=0, lastYield=performance.now();
+  function addText(rect,text) {
+    if (text.trim()) parts.push({x:rect.l*width,y:rect.t*height,w:rect.w*width,h:Math.max(1,rect.h*height),text});
+  }
+  async function addPicture(canvas,box) {
+    const png=canvas.toDataURL('image/png');
+    pngBytes+=png.length;
+    if (pngBytes>64*1024*1024) throw new Error('선택한 그림의 용량이 큽니다. 범위를 나누어 복사해 주세요.');
+    pictures.push({png,rule:officeStraightRule(canvas,box),x:box.x,y:box.y,w:box.w,h:box.h,width:Math.max(1,Math.round(box.w*96/72)),height:Math.max(1,Math.round(box.h*96/72))});
+    if (performance.now()-lastYield>24) {
+      await new Promise(resolve=>setTimeout(resolve,0));
+      lastYield=performance.now();
+    }
+  }
+  const canvas=document.createElement('canvas'), preview=document.createElement('canvas');
+  const overlayText=({obj})=>(isTextObj(obj) || isConnectableShape(obj)) && String(obj.text || '').trim();
+  const overlayGraphic=overlays.some(({obj})=>!isTextObj(obj));
+  let previewBox=null;
+  function startPreview(rects) {
+    if(!rects.length) return;
+    const left=Math.min(...rects.map(r=>r.l)), top=Math.min(...rects.map(r=>r.t));
+    const right=Math.max(...rects.map(r=>r.l+r.w)), bottom=Math.max(...rects.map(r=>r.t+r.h));
+    previewBox=officePictureFrame({l:left,t:top,w:right-left,h:bottom-top},width,height);
+    if(previewBox){preview.width=previewBox.pixelsW;preview.height=previewBox.pixelsH;}
+  }
+  async function drawOverlay(obj,target,box) {
+    const one={texts:[obj]},scale=box.scale;
+    const frame={width:width*scale,height:height*scale,x:box.x*scale,y:box.y*scale};
+    await outputOverlayRenderer.prepareImages(one);
+    const image=isOutputFragment(obj)?await paintObjectClip(obj,frame.width*obj.fw,frame.height*obj.fh):null;
+    try { outputOverlayRenderer.drawObjects(one,target,width,{...frame,image}); }
+    finally { if(image) image.width=image.height=0; }
+  }
+  try {
+    if (fragment) {
+      const {view,rT}=await origView(page);
+      const full=pageRectToDispRect(page,view,rT,view);
+      const items=[...selections].sort((a,b)=>(a.isA?a.a:a.i)-(b.isA?b.a:b.i));
+      await withPdfiumDoc(fragment,async(F,M,doc)=>{
+        const pg=F.FPDF_LoadPage(doc,0);
+        if (!pg) throw new Error('복사할 페이지를 열 수 없습니다.');
+        const annotations=items[0]?.isA, handles=[], graphics=[];
+        try {
+          const tp=items.some(s=>s.type===1 && !s.isA) ? F.FPDFText_LoadPage(pg) : 0;
+          try {
+            for (const [i,s] of items.entries()) {
+              const rect=pageRectToDispRect(page,view,rT,s.b);
+              const text=readOfficePdfText(F,M,pg,tp,i,s);
+              if (text) addText(rect,text);
+              else {
+                const box=officePictureFrame(rect,width,height);
+                if (box) graphics.push({i,box});
+              }
+            }
+          } finally { if(tp) F.FPDFText_ClosePage(tp); }
+          function renderBox(target,box) {
+            const {scale,pixelsW,pixelsH}=box, bitmap=F.FPDFBitmap_Create(pixelsW,pixelsH,1);
+            if(!bitmap) throw new Error('그림 메모리를 할당할 수 없습니다.');
+            try {
+              F.FPDFBitmap_FillRect(bitmap,0,0,pixelsW,pixelsH,0);
+              F.FPDF_RenderPageBitmap(bitmap,pg,Math.round((full.l*width-box.x)*scale),Math.round((full.t*height-box.y)*scale),
+                Math.max(1,Math.round(full.w*width*scale)),Math.max(1,Math.round(full.h*height*scale)),
+                normRotation(page.rot || 0)/90,annotations?17:16);
+              const offset=F.FPDFBitmap_GetBuffer(bitmap);
+              if(!offset || F.FPDFBitmap_GetStride(bitmap)!==pixelsW*4) throw new Error('그림을 읽을 수 없습니다.');
+              target.width=pixelsW; target.height=pixelsH;
+              const rgba=new Uint8ClampedArray(M.HEAPU8.buffer,offset,pixelsW*pixelsH*4);
+              target.getContext('2d').putImageData(new ImageData(rgba,pixelsW,pixelsH),0,0);
+            } finally { F.FPDFBitmap_Destroy(bitmap); }
+          }
+          if ((graphics.length || overlayGraphic) && (parts.length || overlays.some(overlayText))) {
+            startPreview([...items.map(s=>pageRectToDispRect(page,view,rT,s.b)),...overlays.map(o=>o.rect)]);
+            if(previewBox) renderBox(preview,previewBox);
+          }
+          if (!graphics.length) return;
+          function visible(entry,show) {
+            const ok=annotations ? F.FPDFAnnot_SetFlags(entry.h,show?entry.flags:entry.flags|2) : F.FPDFPageObj_SetIsActive(entry.h,show?1:0);
+            if (!ok) throw new Error('PDF 그림을 개별로 분리할 수 없습니다.');
+          }
+          for (let i=0;i<items.length;i++) {
+            const h=annotations?F.FPDFPage_GetAnnot(pg,i):F.FPDFPage_GetObject(pg,i);
+            if(!h) throw new Error('PDF 개체를 읽을 수 없습니다.');
+            const entry={h,flags:annotations?F.FPDFAnnot_GetFlags(h):0};
+            handles.push(entry); visible(entry,false);
+          }
+          for (const {i,box} of graphics) {
+            visible(handles[i],true);
+            renderBox(canvas,box);
+            visible(handles[i],false);
+            await addPicture(canvas,box);
+          }
+        } finally {
+          if(annotations) for(const entry of handles) F.FPDFPage_CloseAnnot(entry.h);
+          F.FPDF_ClosePage(pg);
+        }
+      });
+    }
+    if(!fragment && overlayGraphic && overlays.some(overlayText)) startPreview(overlays.map(o=>o.rect));
+    for (const {obj,rect} of overlays) {
+      if(previewBox) await drawOverlay(obj,preview,previewBox);
+      const hasText=(isTextObj(obj) || isConnectableShape(obj)) && String(obj.text || '').trim();
+      if(hasText) addText(rect,obj.text);
+      if(isTextObj(obj)) continue;
+      const box=officePictureFrame(rect,width,height);
+      if(!box) continue;
+      canvas.width=box.pixelsW;canvas.height=box.pixelsH;
+      await drawOverlay(hasText?{...obj,text:''}:obj,canvas,box);
+      await addPicture(canvas,box);
+    }
+    const grid={};
+    const rows=spreadsheetRows(parts,grid);
+    return {rows,pictures,grid,preview:previewBox?preview.toDataURL('image/png'):undefined};
+  } finally { canvas.width=canvas.height=preview.width=preview.height=0; }
+}
+
 async function origCopyToClip(cut) {
   if (!origSels.length) return;
   const source = editorStore.activeDocument;
   const selections = [...origSels];
-  const overlays = hasMixedSelection() ? selectedObjectEntries().map(s => s.obj) : [];
-  const overlayCopies = copyMixedOverlayObjects(overlays);
-  const sourceDocument = editorStore.documentName;
   const k = selections[0].k, p = editorStore.pages[k];
-  const canCut = () => cut && source === editorStore.activeDocument &&
-    selections.length === origSels.length && selections.every((item, i) => item === origSels[i]) &&
+  const copyPage = clonePage(p);
+  const overlays = hasMixedSelection() ? selectedObjectEntries().map(s => s.obj) : [];
+  const overlayCopies = copyMixedOverlayObjects(overlays, p);
+  const sourceDocument = editorStore.documentName;
+  const canCut = () => cut && source === editorStore.activeDocument && p === editorStore.pages[k] &&
+    p.src === copyPage.src && p.idx === copyPage.idx && selections.length === origSels.length && selections.every((item, i) => item === origSels[i]) &&
     overlays.length === (hasMixedSelection() ? selectedObjectEntries().length : 0) &&
     overlays.every(o => selectedObjectEntries().some(s => s.obj === o));
-  const desktopMarkerWrite = desktopViewMode ? syncClipMarker(CLIP_OBJ) : null;
+  const officeOverlays = desktopViewMode && overlays.length ? officeOverlaySelection() : [];
   return runClipboardCopy(async () => {
   const webReservation = desktopViewMode ? null : {
     id: webClipboardBroker.createId(),
@@ -6620,7 +6951,7 @@ async function origCopyToClip(cut) {
           operation: cut ? 'cut' : 'copy', sourceDocument,
         }, webReservation);
         objClip = obj;
-        if (desktopViewMode) await commitDesktopObjectClipboard(obj, cut, sourceDocument, desktopMarkerWrite);
+        if (desktopViewMode && !await commitDesktopObjectClipboard(obj, cut, sourceDocument, {rows:[[obj.text.trimEnd()]]})) return notifyInternalCopy(cut);
         toast('텍스트로 복사됨 — Ctrl+V로 붙여넣으면 바로 편집할 수 있습니다', 3000);
         if (canCut()) await origDeleteSel();
         return true;
@@ -6631,39 +6962,33 @@ async function origCopyToClip(cut) {
   const x1 = Math.max(...selections.map(s => s.b[2])), y1 = Math.max(...selections.map(s => s.b[3]));
   document.body.style.cursor = 'progress';
   try {
-    const { view, rT } = await origView(p);
-    const rr = pageRectToDispRect(p, view, rT, [x0, y0, x1, y1]);
-    const sc = regionCaptureScale(p, rr.w, rr.h);
-    if (selections.some(s => s.isA)) {
-      const isHi = selections.some(s => s.sub === 9);
-      const onlyBytes = await origAnnotOnlyBytes(p, new Set(selections.map(s => s.a)));
-      const pdoc = await openPdfDocument(onlyBytes.slice()).promise;
-      const tmpId = -(++srcSeq);
-      sources.set(tmpId, { bytes: onlyBytes, doc: pdoc, name: '주석 복사' });
-      let rc;
-      try { rc = await renderPageRegion({ ...p, src: tmpId }, rr.l, rr.t, rr.w, rr.h, sc, !isHi); }
-      finally { sources.delete(tmpId); try { pdoc.destroy(); } catch {} }
-      objClip = { type: 'img', data: rc.toDataURL('image/png'),
-                  fx: rr.l, fy: rr.t, fw: rr.w, fh: rr.h,
-                  ...(isHi ? { blend: 'multiply' } : {}) };
-    } else {
-      const selIdx = new Set(selections.map(s => s.i));
-      const onlyBytes = await origFilteredBytes(p, i => selIdx.has(i), true);
-      const pdoc = await openPdfDocument(onlyBytes.slice()).promise;
-      const nid = ++srcSeq;
-      sources.set(nid, { bytes: onlyBytes, doc: pdoc, name: '오브젝트 복사' });
-      const rc = await renderPageRegion({ ...p, src: nid }, rr.l, rr.t, rr.w, rr.h, sc, true);
-      objClip = {
-        type: 'img', data: rc.toDataURL('image/png'),
-        fx: rr.l, fy: rr.t, fw: rr.w, fh: rr.h,
-        clipSrc: nid, clipIdx: p.idx, clipBox: [x0, y0, x1, y1], clipRotation: (rT + 360) % 360
-      };
-    }
-    if (overlayCopies.length) objClip = {kind:'object-bundle-v1', objects:[objClip, ...overlayCopies], primaryIndex:0};
-    if (!desktopViewMode) await commitWebObjectClipboard(objClip, {
-      operation: cut ? 'cut' : 'copy', sourceDocument,
-    }, webReservation);
-    else await commitDesktopObjectClipboard(objClip, cut, sourceDocument, desktopMarkerWrite);
+    const { view, rT } = await origView(copyPage);
+    const rr = pageRectToDispRect(copyPage, view, rT, [x0, y0, x1, y1]);
+    const { width, height } = await getViewport(copyPage,1);
+    const annotations = selections[0].isA;
+    const indices = new Set(selections.map(s => annotations ? s.a : s.i));
+    const fragment = await selectedPageBytes(copyPage,indices,annotations,selections.some(s => s.type === 4));
+    const types = annotations ? [] : selections.slice().sort((a,b) => a.i-b.i).map(s => s.type === 4 ? 5 : s.type);
+    await verifiedObjectPage(fragment,types,annotations ? indices.size : 0);
+    const doc = await openPdfDocument(fragment.slice()).promise;
+    const nid = ++srcSeq;
+    sources.set(nid,{bytes:fragment,doc,name:'복사한 개체'});
+    pendingClipboardSources.add(nid);
+    const original = {
+      type:'original-selection', clipSrc:nid, clipIdx:0, annotations,
+      fx:rr.l, fy:rr.t, fw:rr.w, fh:rr.h,
+      frame:{ view:[...view], rotation:rT, width, height, crop:copyPage.crop, resize:copyPage.resize }
+    };
+    const candidate = overlayCopies.length ? {kind:'object-bundle-v1',objects:[original,...overlayCopies],primaryIndex:0} : original;
+    let exported = true;
+    try {
+      if (desktopViewMode) exported = await commitDesktopObjectClipboard(candidate,cut,sourceDocument,await prepareOfficeClipboard(copyPage,officeOverlays,fragment,selections));
+      else await commitWebObjectClipboard(candidate,{operation:cut ? 'cut' : 'copy',sourceDocument},webReservation);
+    } catch (error) {
+      sources.delete(nid); await doc.destroy(); throw error;
+    } finally { pendingClipboardSources.delete(nid); }
+    objClip = candidate;
+    if (!exported) return notifyInternalCopy(cut);
     toast('원본 오브젝트 ' + (cut ? '잘라내기' : '복사') + '됨 — Ctrl+V로 붙여넣기');
     if (canCut()) await origDeleteSel();
     return true;
@@ -7995,16 +8320,16 @@ async function commitWebObjectClipboard(object, meta = {}, reservation = null) {
   return committed;
 }
 
-async function commitDesktopObjectClipboard(object, cut, sourceDocument, markerWrite = syncClipMarker(CLIP_OBJ)) {
+async function commitDesktopObjectClipboard(object, cut, sourceDocument, office) {
   const packet = await serializeObjectForWebClipboard(object);
-  await markerWrite;
-  await putShellClipboard(packet, {
+  const result = await putShellClipboard(packet, {
     kind: 'object-v1', count: objectClipboardItems(object).length,
     operation: cut ? 'cut' : 'copy', sourceTab: desktopTabToken, sourceDocument,
-  });
+  }, undefined, office);
+  return office != null && result.officeAvailable !== false;
 }
 
-function putShellClipboard(packet, meta, signal) {
+function putShellClipboard(packet, meta, signal, office) {
   signal?.throwIfAborted();
   const requestId = crypto.randomUUID ? crypto.randomUUID() :
     Date.now().toString(36) + Math.random().toString(36).slice(2);
@@ -8015,7 +8340,7 @@ function putShellClipboard(packet, meta, signal) {
       reject(signal.reason);
     };
     signal?.addEventListener('abort', cancel, { once: true });
-    desktopClipboardPuts.set(requestId, { packet,
+    desktopClipboardPuts.set(requestId, { packet, office,
       resolve: value => { signal?.removeEventListener('abort', cancel); resolve(value); },
       reject: error => { signal?.removeEventListener('abort', cancel); reject(error); },
     });
@@ -8246,7 +8571,7 @@ async function pasteObjectFromAvailable(pageIndex, target = captureObjectPasteTa
     const finishBusy = beginClipboardBusy('오브젝트 붙여넣는 중...');
     try {
       const pasted = await pasteObjectFromShellClipboard(pageIndex, target);
-      if (!pasted && objClip) pasteObj(pageIndex, target);
+      if (!pasted && objClip && validObjectPasteTarget(pageIndex,target)) await pasteObj(pageIndex, target);
     } catch (error) {
       console.error(error);
       toast('오브젝트 붙여넣기 실패: ' + String(error?.message || error).slice(0, 80), 4200);
@@ -8939,6 +9264,10 @@ ctxMenu.addEventListener('click', e => {
   }
 });
 
+function loadPdfTools() {
+  return import('/assets/editor-tools/security.js?v=' + encodeURIComponent(document.querySelector('meta[name="pdf-editor-version"]')?.content || 'dev'));
+}
+
 function loadEditorDocumentRuntime() {
   return import('/assets/editor-tools/runtime.js?v=' + encodeURIComponent(document.querySelector('meta[name="pdf-editor-version"]')?.content || 'dev'));
 }
@@ -8992,7 +9321,7 @@ const editorSecurity = createEditorSecurity({
     return new File([await buildPdf(editorStore.pages.map(clonePage))], (editorStore.documentName || 'document') + '.pdf', { type: 'application/pdf' });
   },
   save: (bytes, name) => desktopOutput.save(bytes, name),
-  loadRuntime: () => import('/assets/editor-tools/security.js?v=' + encodeURIComponent(document.querySelector('meta[name="pdf-editor-version"]')?.content || 'dev')),
+  loadRuntime: loadPdfTools,
 });
 $('btnPdfLock').onclick = () => editorSecurity.open('lock');
 $('btnPdfUnlock').onclick = () => editorSecurity.open('unlock');
@@ -9256,7 +9585,8 @@ function switchSettingsPane(name) {
 }
 document.querySelectorAll('.setNavBtn[data-set-pane]').forEach(b => b.onclick = () => switchSettingsPane(b.dataset.setPane));
 function syncThemeOpts() {
-  $('setGlassEffect').checked = glassEffect;
+  $('setGlassEffect').checked = theme !== 'white' && glassEffect;
+  $('setGlassEffect').disabled = theme === 'white';
   document.querySelectorAll('.themeOpt').forEach(o => {
     const selected = o.dataset.theme === theme;
     o.classList.toggle('sel', selected);
@@ -9564,6 +9894,11 @@ async function handleClipboardPaste(e) {
   const txt0 = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
   const at = pasteAt && pasteAt.k < editorStore.pages.length ? pasteAt : null;
   const k = at ? at.k : Math.max(0, Math.min(editorStore.currentPage, editorStore.pages.length - 1));
+  if (desktopViewMode && e.clipboardData?.getData('text/html')?.includes('data-anfypdf-clipboard')) {
+    e.preventDefault();
+    const target = captureObjectPasteTarget(k);
+    if (await waitForClipboardCopy() && await pasteLatestShellClipboard(k,target)) return;
+  }
   if (!imgIt && (!txt0 || txt0.startsWith(CLIP_OBJ) || txt0.startsWith(CLIP_PAGES))) {
     e.preventDefault();
     const target = captureObjectPasteTarget(k);
@@ -10846,6 +11181,8 @@ function selectAll() {
 let origMode = false;
 let origPointerSequence = 0;
 let origSels = [];      
+const dragPreviewObjectLimit = 48;
+let origSelectionLayer = null;
 let origSelBoxes = [];  
 const ORIG_TYPES = { 1: '텍스트', 2: '도형', 3: '이미지', 4: '음영', 5: '폼' };
 const origCache = new Map();   
@@ -11332,7 +11669,8 @@ async function origHitTest(k, clientX, clientY) {
 let origSelectionSerial = 0;
 function origClearSel() {
   origSelectionSerial++;
-  origSelBoxes.forEach(b => b.remove());
+  if (origSelectionLayer) { origSelectionLayer.remove(); origSelectionLayer = null; }
+  else origSelBoxes.forEach(b => b.remove());
   origSelBoxes = [];
   origSels = [];
   $('textBar').classList.remove('mixedSelection');
@@ -11355,6 +11693,9 @@ async function origSelect(k, hits, keepOverlay = false) {
   origSels = hits.map(h => ({ k, i: h.i, a: h.a, isA: !!h.isA, sub: h.sub, type: h.type, b: h.b, invisible: h.invisible, ocrItem: h.ocrItem, ocrStyle: h.ocrStyle }));
   const objects = origCache.get(p.src + ':' + p.idx) || [];
   const selected = new Set(hits.filter(h => !h.isA).map(h => h.i));
+  const layer = hits.length > dragPreviewObjectLimit ? document.createElement('div') : null;
+  if (layer) layer.className = 'origSelectionLayer';
+  const boxes = document.createDocumentFragment();
   hits.forEach((h, idx) => {
     const rr = pageRectToDispRect(p, view, rT, h.b);
     const box = document.createElement('div');
@@ -11397,9 +11738,11 @@ async function origSelect(k, hits, keepOverlay = false) {
         box.append(border);
       }
     }
-    wrap.appendChild(box);
+    boxes.appendChild(box);
     origSelBoxes.push(box);
   });
+  if (layer) { layer.appendChild(boxes); wrap.appendChild(layer); origSelectionLayer = layer; }
+  else wrap.appendChild(boxes);
   origHideTextBar(); origHideAnnotBar(); origHideShapeBar();
   if (!hasMixedSelection() && hits.length === 1 && hits[0].isA) origShowAnnotBar(k, hits[0]);
   else if (!hasMixedSelection() && hits.length === 1 && hits[0].type === 1) origShowTextBar(k, hits[0]);
@@ -12192,8 +12535,9 @@ function origLift(wrap, p, keepOriginal) {
   const cv = wrap.querySelector('canvas');
   const pageRect = wrap.getBoundingClientRect();
   const dpr = pageRect.width ? cv.width / pageRect.width : 1;
-  const sprites = origSelBoxes.map(b => {
-    const box = b.getBoundingClientRect();
+  const bounds = origSelBoxes.map(box => box.getBoundingClientRect());
+  const fragment = document.createDocumentFragment();
+  const sprites = bounds.map(box => {
     const s = document.createElement('canvas');
     s.width = Math.max(1, Math.round(box.width * dpr));
     s.height = Math.max(1, Math.round(box.height * dpr));
@@ -12201,9 +12545,10 @@ function origLift(wrap, p, keepOriginal) {
     s.className = 'origSprite';
     s.style.left = s._ox + 'px'; s.style.top = s._oy + 'px';
     s.style.width = box.width + 'px'; s.style.height = box.height + 'px';
-    wrap.appendChild(s);
+    fragment.appendChild(s);
     return s;
   });
+  wrap.appendChild(fragment);
   const lift = { sprites, done: false, bgApplied: false };
   const selIdx = new Set(origSels.map(s => s.i));
   const visualHits = origSels.filter(s => s.invisible).map(s => ({ ...s }));
@@ -12291,6 +12636,7 @@ function origMoveStart(ev) {
   const overlays = mixed ? selectedObjectEntries().map(s => ({mark:s.mark, translate:s.mark.style.translate})) : [];
   let dup = ev.ctrlKey, lastPointer = null;
   const ghosts = [];
+  const layer = origSelectionLayer;
   function enableCopy() {
     if (dup) return;
     dup = true;
@@ -12301,12 +12647,15 @@ function origMoveStart(ev) {
       if (lastPointer) mv(lastPointer);
     }
   }
-  const modifier = event => { if (event.key === 'Control') enableCopy(); };
+  const modifier = event => {
+    if (event.key === 'Control') enableCopy();
+    if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); cancel(); }
+  };
   const sx = ev.clientX, sy = ev.clientY;
   const pageRect = wrap.getBoundingClientRect();
-  const starts = origSelBoxes.map(b => {
+  const starts = layer ? [] : origSelBoxes.map(b => {
     const box = b.getBoundingClientRect();
-    return { b, l: box.left - pageRect.left, t: box.top - pageRect.top };
+    return { b, l: box.left - pageRect.left, t: box.top - pageRect.top, left: b.style.left, top: b.style.top };
   });
   const moveDelta = trackObjectMoveDelta(ev);
   let moved = false, lift = null, fdx = 0, fdy = 0;
@@ -12315,8 +12664,8 @@ function origMoveStart(ev) {
     let { dx, dy } = moveDelta(e2);
     if (!moved && Math.hypot(e2.clientX - sx, e2.clientY - sy) < (e2.altKey ? 1 : 3)) return;
     lastPointer = e2;
-    if (!moved) lift = isA ? { sprites: [], done: false, bgApplied: false }
-                           : origLift(wrap, editorStore.pages[k], dup);  
+    if (!moved && !layer) lift = isA ? { sprites: [], done: false, bgApplied: false }
+                                     : origLift(wrap, editorStore.pages[k], dup);
     moved = true;
     if (e2.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }  
     fdx = dx; fdy = dy;
@@ -12328,6 +12677,7 @@ function origMoveStart(ev) {
     }
     overlays.forEach(s => s.mark.style.translate =
       `calc(var(--mark-offset-x, 0px) + ${dx}px) calc(var(--mark-offset-y, 0px) + ${dy}px)`);
+    if (layer) layer.style.transform = `translate(${dx}px, ${dy}px)`;
     starts.forEach((s, j) => {
       s.b.style.left = (s.l + dx) + 'px';
       s.b.style.top = (s.t + dy) + 'px';
@@ -12335,12 +12685,27 @@ function origMoveStart(ev) {
       if (sp) { sp.style.left = (s.l + dx) + 'px'; sp.style.top = (s.t + dy) + 'px'; }
     });
   };
+  function removeListeners() {
+    window.removeEventListener('keydown',modifier,true);
+    window.removeEventListener('mousemove',mv);
+    window.removeEventListener('mouseup',up);
+    window.removeEventListener('blur',cancel);
+    ghosts.forEach(ghost => ghost.remove());
+  }
+  function resetPreview() {
+    if (layer) layer.style.transform = '';
+    starts.forEach(({b,left,top}) => { b.style.left=left; b.style.top=top; });
+    overlays.forEach(s => s.mark.style.translate = s.translate);
+  }
+  function cancel() {
+    if (moved) origSquelchClick = true;
+    removeListeners();
+    origDrop(wrap,lift,false);
+    resetPreview();
+  }
   const up = async e2 => {
     if (e2.ctrlKey) enableCopy();
-    window.removeEventListener('keydown',modifier,true);
-    window.removeEventListener('mousemove', mv);
-    window.removeEventListener('mouseup', up);
-    ghosts.forEach(ghost=>ghost.remove());
+    removeListeners();
     if (!moved) {
       try {
         const om = origMode !== 'text' && overlayMarkAt(wrap, e2.clientX, e2.clientY);
@@ -12391,8 +12756,9 @@ function origMoveStart(ev) {
       } finally { mixedOperationPending = false; }
       origDrop(wrap, lift, ok);
     } catch (e) { console.error(e); origDrop(wrap, lift, false); }
-    finally { overlays.forEach(s => s.mark.style.translate = s.translate); }
+    finally { resetPreview(); }
   };
+  window.addEventListener('blur',cancel);
   window.addEventListener('keydown', modifier, true);
   window.addEventListener('mousemove', mv);
   window.addEventListener('mouseup', up);
@@ -13602,7 +13968,7 @@ function handleDesktopHostCommand(message) {
   } else if (message.cmd === 'prepare-document') displayPainter.warmup();
   else if (message.cmd === 'update-state') showUpdateState(message);
   else if (message.cmd === 'set-access-policy') setWindowsAccessPolicy(message.policy || {});
-  else if (message.cmd === 'set-theme' && ['dark', 'light'].includes(message.theme)) {
+  else if (message.cmd === 'set-theme' && ['dark', 'light', 'white'].includes(message.theme)) {
     ({ theme, glassEffect } = readThemePreferences(settings));
     applyTheme(false);
     syncThemeOpts();
@@ -13654,7 +14020,10 @@ function handleDesktopHostCommand(message) {
       (message.temporaryPrint ? '\n' + uiText('저장하지 않고 닫으면 임시 인쇄 파일이 삭제됩니다.') : '') :
       String(message.message || uiText('변경 사항을 저장하시겠습니까?'));
     desktopCloseRequest = requestId;
-    confirmCloseMessage(prompt, message.canSaveInPlace ?? desktopCanSaveInPlace, message.title, message.folder).then(choice => {
+    const answer = confirmCloseMessage(prompt, message.canSaveInPlace ?? desktopCanSaveInPlace, message.title, message.folder);
+    if ($('closeDocOverlay').classList.contains('show'))
+      desktopHost.send({ type: 'close-prompt-shown', apiVersion: 4, requestId });
+    answer.then(choice => {
       if (desktopCloseRequest === requestId) desktopCloseRequest = null;
       desktopHost.send({ type: 'close-confirmed', apiVersion: 4, requestId, choice, confirmed: choice === 'discard' });
     });
@@ -13682,7 +14051,7 @@ function handleDesktopHostCommand(message) {
     const pending = desktopClipboardPuts.get(message.requestId);
     if (!pending) return;
     desktopClipboardPuts.delete(message.requestId);
-    pending.resolve({ timestamp: message.timestamp });
+    pending.resolve({ timestamp: message.timestamp, officeAvailable: message.officeAvailable });
   } else if (message.cmd === 'clipboard-put-rejected') {
     const pending = desktopClipboardPuts.get(message.requestId);
     if (!pending) return;
@@ -13719,9 +14088,11 @@ function handleDesktopSharedBuffer(metadata, buffer) {
       throw new Error('셸 클립보드 버퍼 크기가 일치하지 않습니다');
     target.set(pending.packet);
     pending.packet = null;
-    desktopHost.send({
-      type: 'clipboard-put-done', apiVersion: 4, requestId: metadata.requestId,
-    });
+    const done = { type: 'clipboard-put-done', apiVersion: 4, requestId: metadata.requestId };
+    if (!desktopHost.send({ ...done, office:pending.office }) && !desktopHost.send({ ...done, office:null })) {
+      desktopHost.send({ type:'clipboard-put-cancel', apiVersion:4, requestId:metadata.requestId });
+      throw new Error('클립보드로 전송하지 못했습니다');
+    }
     return true;
   }
   if (metadata?.cmd === 'clipboard-data') {

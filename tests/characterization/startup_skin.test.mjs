@@ -10,6 +10,7 @@ test('the first head script restores the saved skin before the viewer or vendors
   for (const [theme, glass, expectedTheme, expectedGlass] of [
     ['light', '1', 'light', true], ['dark', '1', 'dark', true],
     ['light', '0', 'light', false], ['dark', '0', 'dark', false],
+    ['white', '1', 'white', false], ['white', '0', 'white', false],
     ['glass', '0', 'light', true], [null, null, 'dark', true],
   ]) {
     const values = new Map([['pdfEditor.theme', theme], ['pdfEditor.glassEffect', glass]]);

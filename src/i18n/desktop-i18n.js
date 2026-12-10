@@ -530,6 +530,7 @@ const EXACT = new Map(Object.entries({
   '글래스 효과': 'Glass effect',
   '현재 테마에 반투명·블러 효과 적용': 'Add transparency and blur to the current theme',
   '라이트': 'Light',
+  '화이트': 'White',
   '브라우저 설정': 'Browser settings',
   '이미지 품질': 'Image quality',
   '복제·내보내기': 'Duplicate · Export',

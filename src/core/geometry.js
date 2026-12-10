@@ -202,3 +202,17 @@ export function resizedCropGeometry(resize, crop = null) {
     bottom: fullHeight - top - visibleHeight,
   };
 }
+
+export function selectionPasteMatrix(selection, page, view, rotation, viewport, left, top) {
+  const { frame } = selection;
+  const point = (x, y) => {
+    const [fx, fy] = pagePtToFrac(frame, frame.view, frame.rotation, x, y);
+    return pageFracToPt(page, view, rotation,
+      left + (fx - selection.fx) * frame.width / viewport.width,
+      top + (fy - selection.fy) * frame.height / viewport.height);
+  };
+  const [e, f] = point(0, 0), [x1, y1] = point(1, 0), [x2, y2] = point(0, 1);
+  const matrix = [x1 - e, y1 - f, x2 - e, y2 - f, e, f];
+  if (!matrix.every(Number.isFinite)) throw new Error('복사한 개체의 위치를 확인할 수 없습니다.');
+  return matrix;
+}

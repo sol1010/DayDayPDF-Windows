@@ -9,13 +9,13 @@ export function readThemePreferences(settings) {
     theme = 'dark';
     try { settings.set('theme', theme); } catch {}
   }
-  if (!['light', 'dark'].includes(theme)) theme = 'dark';
+  if (!['light', 'dark', 'white'].includes(theme)) theme = 'dark';
   return { theme, glassEffect };
 }
 
 export function applyThemePreferences(root, { theme, glassEffect }) {
   root.dataset.theme = theme;
-  root.toggleAttribute('data-glass', glassEffect);
+  root.toggleAttribute('data-glass', glassEffect && theme !== 'white');
   return theme;
 }
 

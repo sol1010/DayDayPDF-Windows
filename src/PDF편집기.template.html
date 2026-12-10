@@ -39,7 +39,7 @@
   <a class="btn icon" id="btnHome" href="https://dayday.kr/" target="_blank" rel="noopener noreferrer" title="anfyPDF 홈" aria-label="anfyPDF 홈"><!--__ANFYPDF_WORDMARK__--></a>
   <button class="btn" id="btnOpen" title="파일 열기"><i class="fal fa-folder-open" aria-hidden="true"></i><span class="lbl"> 열기</span></button>
   <button class="btn" id="btnSave" title="저장" disabled><i class="fal fa-save" aria-hidden="true"></i><span class="lbl"> 저장</span></button>
-  <button class="btn" id="btnSaveAs" title="다른 이름으로 저장 (Ctrl+Shift+S)" disabled><i class="fal fa-file-export" aria-hidden="true"></i><span class="lbl"> 다른 이름으로</span></button>
+  <button class="btn" id="btnSaveAs" title="다른 이름으로 저장 (Ctrl+Shift+S)" disabled><i class="fal fa-save-as" aria-hidden="true"></i><span class="lbl"> 다른 이름으로</span></button>
   <button class="btn" id="btnPrint" title="인쇄" disabled><i class="fal fa-print" aria-hidden="true"></i><span class="lbl"> 인쇄</span></button>
   <button class="btn icon" id="btnUndo" title="실행 취소" disabled><i class="fal fa-undo" aria-hidden="true"></i><span class="lbl">실행 취소</span></button>
   <button class="btn icon" id="btnRedo" title="다시 실행" disabled><i class="fal fa-redo" aria-hidden="true"></i><span class="lbl">다시 실행</span></button>
@@ -51,23 +51,17 @@
   <button class="btn" id="btnText" title="텍스트 추가" disabled><i class="fal fa-text" aria-hidden="true"></i><span class="lbl"> 텍스트</span></button>
   <button class="btn" id="btnShape" title="도형 삽입" disabled><i class="fal fa-shapes" aria-hidden="true"></i><span class="lbl"> 도형</span></button>
   <button class="btn" id="btnConnectArrow" title="도형에 연결 화살표 추가" disabled aria-label="도형에 연결 화살표 추가">
-    <svg class="toolbarConnectorIcon" viewBox="0 0 18 18" aria-hidden="true">
-      <rect x="1.5" y="4.5" width="8" height="9" rx=".7"></rect>
-      <path d="M9.5 9h7M13.5 6l3 3-3 3"></path>
-    </svg><span class="lbl"> 연결 화살표</span>
+    <i class="fal fa-connector" aria-hidden="true"></i><span class="lbl"> 연결 화살표</span>
   </button>
   <button class="btn" id="btnOrig" title="편집 모드" disabled><i class="fal fa-edit" aria-hidden="true"></i><span class="lbl"> 편집</span></button>
-  <button class="btn" id="btnDraw" data-editor-only title="그리기 (D)" aria-label="그리기" aria-pressed="false" disabled><svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 8-9a2 2 0 0 1 3 3l-9 8-4 1 2-3ZM11.5 4.5l3 3M3 18c3-3 5 2 8-1s4 1 6-1"/></svg><span class="lbl">그리기</span></button>
+  <button class="btn" id="btnDraw" data-editor-only title="그리기 (D)" aria-label="그리기" aria-pressed="false" disabled><i class="fal fa-draw" aria-hidden="true"></i><span class="lbl">그리기</span></button>
   <button class="btn" id="btnRegion" title="범위 복사 (Alt+C) — 드래그한 영역을 이미지로 복사" disabled aria-label="범위 복사">
-    <svg class="toolbarRegionCopyIcon" viewBox="0 0 18 18" aria-hidden="true">
-      <rect class="regionSelectFrame" x="1.5" y="1.5" width="11" height="11" rx=".8"></rect>
-      <path d="M7 12.5v3h8.5V7h-3"></path>
-    </svg><span class="lbl"> 범위복사</span>
+    <i class="fal fa-region-copy" aria-hidden="true"></i><span class="lbl"> 범위복사</span>
   </button>
   <button class="btn" id="btnSearch" title="검색" disabled><i class="fal fa-search" aria-hidden="true"></i><span class="lbl">검색</span></button>
   <div class="sep"></div>
-  <button class="btn" id="btnPdfLock" aria-label="PDF 암호 설정" title="PDF 암호 설정" disabled><svg viewBox="0 0 18 18" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="3.5" y="8" width="11" height="8" rx="1.5"/><path d="M6 8V5a3 3 0 0 1 6 0v3M9 11v2"/></svg><span class="lbl">암호 설정</span></button>
-  <button class="btn" id="btnPdfUnlock" aria-label="PDF 암호 해제" title="PDF 암호 해제" disabled hidden><svg viewBox="0 0 18 18" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="3.5" y="8" width="11" height="8" rx="1.5"/><path d="M6 8V5a3 3 0 0 1 6-1M9 11v2"/></svg><span class="lbl">암호 해제</span></button>
+  <button class="btn" id="btnPdfLock" aria-label="PDF 암호 설정" title="PDF 암호 설정" disabled><i class="fal fa-lock" aria-hidden="true"></i><span class="lbl">암호 설정</span></button>
+  <button class="btn" id="btnPdfUnlock" aria-label="PDF 암호 해제" title="PDF 암호 해제" disabled hidden><i class="fal fa-lock-open" aria-hidden="true"></i><span class="lbl">암호 해제</span></button>
   <button class="btn" id="btnDocumentTools" aria-label="OCR·문서·이미지 변환" title="OCR·문서·이미지 변환"><i class="fal fa-exchange-alt" aria-hidden="true"></i><span class="lbl"> 변환</span></button>
   <button class="btn" id="btnAppend" title="PDF 병합" disabled><i class="fal fa-layer-plus" aria-hidden="true"></i><span class="lbl"> 병합</span></button>
   <span class="toolbarSpacer" aria-hidden="true"></span>

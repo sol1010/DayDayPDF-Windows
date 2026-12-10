@@ -50,11 +50,26 @@ internal static class ShellClipboardBroker
             RemovePending(requestId);
     }
 
-    public static bool CommitPut(TabSession session, string requestId)
+    public static bool CommitPut(TabSession session, string requestId, JsonElement message)
     {
         if (!Pending.Remove(requestId, out PendingPut? pending) || pending.Session != session)
             return false;
 
+        bool officeAvailable = message.TryGetProperty("office", out var office) && office.ValueKind == JsonValueKind.Object;
+        if (officeAvailable)
+        {
+            try { SpreadsheetClipboard.Write(office); }
+            catch (Exception error)
+            {
+                Trace.TraceWarning("Office clipboard: {0}", error.GetType().Name);
+                officeAvailable = false;
+            }
+        }
+        if (!officeAvailable && office.ValueKind != JsonValueKind.Undefined)
+        {
+            try { System.Windows.Clipboard.SetData("anfyPDF.ObjectSelection", requestId); }
+            catch (ExternalException) { }
+        }
         _current?.Buffer.Close();
         _current = new StoredClipboard(
             pending.Buffer,
@@ -65,7 +80,7 @@ internal static class ShellClipboardBroker
         {
             cmd = "clipboard-put-committed",
             requestId,
-            timestamp = _current.Timestamp
+            timestamp = _current.Timestamp, officeAvailable
         }));
         return true;
     }

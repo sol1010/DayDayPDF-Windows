@@ -70,6 +70,7 @@ export function createQpdfAdapter({
   }
 
   return Object.freeze({
+    externalizeImages: input => execute(input,['--externalize-inline-images','--ii-min-bytes=0','input.pdf','output.pdf']),
     lock: (input, options) => execute(input, qpdfLockArguments(options)),
     unlock: (input, password = '') => execute(input, qpdfUnlockArguments(password)),
   });

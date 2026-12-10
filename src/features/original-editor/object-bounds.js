@@ -71,3 +71,40 @@ export function transformPdfObject(lib, object, matrix) {
   const type = lib.FPDFPageObj_GetType(object);
   if (type === 5 || type === 3) lib.FPDFPageObj_TransformClipPath(object, ...matrix);
 }
+
+export function pageObjectTypes(F, page) {
+  return Array.from({length:F.FPDFPage_CountObjects(page)}, (_,i) =>
+    F.FPDFPageObj_GetType(F.FPDFPage_GetObject(page,i)));
+}
+
+export function importPageObjects(F, destination, page, source, index, matrix) {
+  const at = F.FPDF_GetPageCount(destination), first = F.FPDFPage_CountObjects(page);
+  if (!F.FPDF_ImportPages(destination, source, String(index + 1), at))
+    throw new Error('복사한 PDF 개체를 가져오지 못했습니다.');
+  const imported = F.FPDF_LoadPage(destination, at);
+  if (!imported) throw new Error('복사한 페이지를 열지 못했습니다.');
+  try {
+    const count = F.FPDFPage_CountObjects(imported);
+    if (!count) throw new Error('복사한 PDF 개체가 없습니다.');
+    const detached = [];
+    try {
+      for (let i = count - 1; i >= 0; i--) {
+        const object = F.FPDFPage_GetObject(imported,i);
+        if (!object || !F.FPDFPage_RemoveObject(imported,object)) throw new Error('PDF 개체를 분리하지 못했습니다.');
+        detached.push(object);
+      }
+      while (detached.length) {
+        const object = detached.at(-1);
+        transformPdfObject(F,object,matrix);
+        if (!F.FPDFPage_InsertObjectAtIndex(page,object,F.FPDFPage_CountObjects(page)))
+          throw new Error('PDF 개체를 추가하지 못했습니다.');
+        detached.pop();
+      }
+    } finally { detached.forEach(object => F.FPDFPageObj_Destroy(object)); }
+    if (!F.FPDFPage_GenerateContent(page)) throw new Error('PDF 개체를 저장하지 못했습니다.');
+    return first;
+  } finally {
+    F.FPDF_ClosePage(imported);
+    F.FPDFPage_Delete(destination, at);
+  }
+}

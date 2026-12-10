@@ -1,5 +1,7 @@
 import { createQpdfAdapter } from '../adapters/qpdf-adapter.js';
 
+export const externalizeInlineImages = bytes => createQpdfAdapter().externalizeImages(bytes);
+
 export async function secureEditorPdf(bytes, { mode, password }) {
   const adapter = createQpdfAdapter();
   try {

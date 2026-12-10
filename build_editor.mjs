@@ -176,7 +176,7 @@ export async function renderEditorHtml({ appVersion = null } = {}) {
   const icons = await readFile(resolve(root, 'src/assets/anfypdf-icons.svg'), 'utf8');
   const masks = Array.from(icons.matchAll(/<symbol id="([\w-]+)" viewBox="0 0 24 24">(.+?)<\/symbol>/g),
     ([, name, drawing]) => {
-      const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">' + drawing + '</svg>';
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">' + drawing + '</svg>';
       return '.fa-' + name + ' { --anfypdf-icon: url("data:image/svg+xml,' + encodeURIComponent(svg) + '"); }';
     });
   if (!masks.length) throw new Error('No toolbar icons found');

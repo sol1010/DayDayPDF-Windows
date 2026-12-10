@@ -31,6 +31,7 @@ public partial class App : Application
             return;
         }
 
+        SpreadsheetClipboard.CleanAtStartup();
         IReadOnlyList<DesktopRecoveryTab> recoveryTabs =
             DesktopRecoveryStore.LoadTabs()
                 .Where(tab => !tab.ReopenFromFile || (request.Files.Length == 0 &&

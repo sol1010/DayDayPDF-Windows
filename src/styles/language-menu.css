@@ -4,5 +4,5 @@
 .anfypdf-language-menu button[aria-checked="true"]::after{content:"✓";color:#87b7ff}
 .anfypdf-language-menu button:hover,.anfypdf-language-menu button:focus-visible{background:#ffffff12;outline:2px solid transparent}
 .anfypdf-language-menu button:focus-visible{outline-color:#679df4;outline-offset:-2px}
-html[data-theme="light"] .anfypdf-language-menu,body.light .anfypdf-language-menu{background:#fff;color:#222b34;border-color:#d4dbe3;box-shadow:0 8px 28px #152a4026}
-html[data-theme="light"] .anfypdf-language-menu button:hover,body.light .anfypdf-language-menu button:hover{background:#edf2f8}
+html:is([data-theme="light"],[data-theme="white"]) .anfypdf-language-menu,body.light .anfypdf-language-menu{background:#fff;color:#222b34;border-color:#d4dbe3;box-shadow:0 8px 28px #152a4026}
+html:is([data-theme="light"],[data-theme="white"]) .anfypdf-language-menu button:hover,body.light .anfypdf-language-menu button:hover{background:#edf2f8}
