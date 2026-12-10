@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { init } from '@embedpdf/pdfium';
 import * as pdf from 'pdf-lib';
 import { wrapPageShadings } from '../../src/features/original-editor/clipboard-shadings.js';
+import { expandHits, textBlock } from '../../src/features/original-editor/inline-text-editor.js';
 import { copyMarkupAnnotations } from '../../src/features/original-editor/clipboard-selection.js';
 import { importPageObjects, pageObjectTypes } from '../../src/features/original-editor/object-bounds.js';
 
@@ -60,6 +61,16 @@ test('pasted gradient stays vector, retains its color and draws above existing c
     }));
     await withDoc(output,doc=>assert.deepEqual([105,130].map(pixels(doc,[1,5])),expected));
   } finally {F.FPDF_DestroyLibrary();}
+});
+
+test('annotation selection preserves individual hits and distinguishes page object indices', () => {
+  const shape = { i: 0, type: 2 };
+  const objects = [shape];
+  const square = { a: 0, isA: true, sub: 5 };
+  const note = { a: 1, isA: true, sub: 1 };
+  assert.equal(textBlock(objects, square), undefined);
+  assert.deepEqual(expandHits(objects, [square]), [square]);
+  assert.deepEqual(expandHits(objects, [shape, square, note, square]), [shape, square, note]);
 });
 
 test('markup annotations remain separate with translated and rotated endpoints',async()=>{

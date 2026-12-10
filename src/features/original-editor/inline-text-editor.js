@@ -110,7 +110,9 @@ export function indexTextBlocks(F,M,pg,objects,checkSpacing=false) {
     return hasWideTextGap(F,M,pg,candidates,ptr);
   } finally { M.wasmExports.free(ptr); }
 }
-export function textBlock(objects,hit){return hit && !hit.isA && pageIndexes.get(objects)?.byId.get(hit.i);}
+export function textBlock(objects, hit) {
+  if (hit && !hit.isA) return pageIndexes.get(objects)?.byId.get(hit.i);
+}
 export function displayBlocks(objects, textOnly = false) {
   return objects.flatMap(hit => {
     const line = textBlock(objects, hit);
