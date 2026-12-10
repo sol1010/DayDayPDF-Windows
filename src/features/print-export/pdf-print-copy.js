@@ -78,17 +78,23 @@ export function printFeedRuns(runs) {
   return result;
 }
 
-export async function alignPrinterMedia(pdfLib, bytes, runs, signal, landscape) {
+export async function alignPrinterMedia(pdfLib, bytes, runs, signal, landscape, preserveRules) {
   const firstSheet = runs.find(run => run.width !== run.height);
   const feedLandscape = landscape ?? (firstSheet ? firstSheet.width > firstSheet.height : false);
   const mediaRuns = [];
-  let pdf;
+  let pdf, changed = false;
+  if (preserveRules) {
+    signal?.throwIfAborted();
+    pdf = await pdfLib.PDFDocument.load(bytes, { updateMetadata: false });
+    changed = await preserveRules(pdf, signal);
+  }
   for (const { first, last, width, height } of runs) {
     signal?.throwIfAborted();
     const stock = stockDimensions(width, height);
     addPrintMediaRun(mediaRuns, first, stock[feedLandscape ? 1 : 0], stock[feedLandscape ? 0 : 1], last);
     if (width === height || (width > height) === feedLandscape) continue;
     pdf ??= await pdfLib.PDFDocument.load(bytes, { updateMetadata: false });
+    changed = true;
     const turn = feedLandscape ? 90 : 270;
     for (let number = first; number <= last; number++) {
       const page = pdf.getPage(number - 1);
@@ -96,7 +102,7 @@ export async function alignPrinterMedia(pdfLib, bytes, runs, signal, landscape) 
     }
   }
   signal?.throwIfAborted();
-  return { bytes: pdf ? await pdf.save({ updateFieldAppearances: false }) : bytes, mediaRuns };
+  return { bytes: changed ? await pdf.save({ updateFieldAppearances: false }) : bytes, mediaRuns };
 }
 
 export async function withPrintTitle(pdfLib, bytes, name) {
@@ -118,7 +124,7 @@ export function fitPrintContent(width, height, sheet) {
     top: sheet.top + (sheet.usableHeight - height * scale) / 2 };
 }
 
-export async function makePdfPrintCopy(pdfLib, bytes, { paper, orientation, copies, name, signal, flattenAnnotations, sheets }) {
+export async function makePdfPrintCopy(pdfLib, bytes, { paper, orientation, copies, name, signal, flattenAnnotations, sheets, preserveRules }) {
   if (!Number.isInteger(copies) || copies < 1 || copies > 999) throw new Error('인쇄 매수를 확인하세요.');
   let source = await pdfLib.PDFDocument.load(bytes, { updateMetadata: false });
   const annotated = source.getPages().flatMap((page, i) => {
@@ -132,6 +138,7 @@ export async function makePdfPrintCopy(pdfLib, bytes, { paper, orientation, copi
     return [];
   });
   if (annotated.length) source = await pdfLib.PDFDocument.load(await flattenAnnotations(bytes, annotated, signal), { updateMetadata: false });
+  if (preserveRules) await preserveRules(source, signal);
   const output = await pdfLib.PDFDocument.create();
   if (name) output.setTitle(name);
   const pages = [];

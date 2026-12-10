@@ -1,4 +1,4 @@
-async function readContent(stream, pdfLib, limit) {
+export async function readContent(stream, pdfLib, limit) {
   const filter = stream.dict.get(pdfLib.PDFName.of('Filter'));
   const native = typeof DecompressionStream === 'function' && stream.contents.length >= 2048 &&
     String(filter) === '/FlateDecode' && !stream.dict.has(pdfLib.PDFName.of('DecodeParms'));

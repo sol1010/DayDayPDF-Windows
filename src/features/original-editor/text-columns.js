@@ -2,11 +2,10 @@ const white = c => c===0 || c===9 || c===10 || c===12 || c===13 || c===32;
 const delimiter = c => white(c) || '()<>[]{}/%'.includes(String.fromCharCode(c));
 const insertArray = new TextEncoder().encode('] TJ [');
 
-function columnStream(bytes, simpleSpaceFont) {
-  const edits=[], stack=[];
-  let at=0, font='', operands=[], array=null, dictDepth=0;
+export function pdfContentTokens(bytes) {
+  let at=0;
   const token=(a,b)=>String.fromCharCode(...bytes.subarray(a,Math.min(b,a+256)));
-  function next(){
+  return function next(){
     while(at<bytes.length){
       if(white(bytes[at])){at++;continue;}
       if(bytes[at]!==37)break;
@@ -33,7 +32,13 @@ function columnStream(bytes, simpleSpaceFont) {
       while(at<bytes.length && !delimiter(bytes[at]))at++;
     }
     return {start,end:at,kind,word:kind==='word'?token(start,at):''};
-  }
+  };
+}
+
+function columnStream(bytes, simpleSpaceFont) {
+  const edits=[], stack=[];
+  let font='', operands=[], array=null, dictDepth=0;
+  const next=pdfContentTokens(bytes);
   function spaces(string,inArray){
     const isHex=string.kind==='hex';
     if(!isHex && string.kind!=='literal')return;

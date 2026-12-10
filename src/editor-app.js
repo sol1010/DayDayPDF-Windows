@@ -1,7 +1,7 @@
 import { createTextOverlayLayout } from './rendering/text-overlay-layout.js';
 import { resizeObjectBox, objectReflectionMatrix, originalResizeMatrix } from './core/object-resize.js';
 import { startOpeningReader, startOpeningThumbnails } from './ui/editor/opening-reader.js';
-import { prepareMarkedRestoration } from './features/recovery/marked-page-filter.js';
+import { prepareMarkedRestoration, readContent } from './features/recovery/marked-page-filter.js';
 import { INK_BRUSHES, createInkObject, inkGeometry, inkSvgPath } from './core/ink.js';
 import { fragmentStroke, fragmentStrokeBounds, applyFragmentStrokes, cropFragmentStrokes, maskEmbeddedFragment, replacePdfObjectForm, drawEraserTip, eraserBounds, eraseCanvasStroke, replacePdfObjectBitmap } from './features/overlay-editor/object-eraser.js';
 import { createDrawingController } from './ui/editor/drawing-controller.js';
@@ -99,7 +99,8 @@ import { copyMarkupAnnotations } from './features/original-editor/clipboard-sele
 import { pdfObjectBounds, transformPdfObject, importPageObjects, pageObjectTypes } from './features/original-editor/object-bounds.js';
 import { readOriginalTextFace, installedTextFace, sourceCovers } from './features/original-editor/pdf-text-face.js';
 import { readPageGlyphFonts } from './features/original-editor/page-glyph-fonts.js';
-import { splitPageTextColumns } from './features/original-editor/text-columns.js';
+import { preservePrintRules } from './features/print-export/vector-rules.js';
+import { splitPageTextColumns, pdfContentTokens } from './features/original-editor/text-columns.js';
 import { indexTextBlocks, textBlock, displayBlocks, hitBlock, expandHits, createInlineTextEditor } from './features/original-editor/inline-text-editor.js';
 import { createOriginalSourceEditor } from './features/original-editor/original-source-editor.js';
 import {
@@ -8089,6 +8090,8 @@ $('prOk').onclick = async () => {
       const pdfPrinter = $('prPrinter').selectedOptions[0]?.dataset.pdf === 'true';
       const monochromePdf = pdfPrinter && $('prColor').value === 'mono';
       const raster = mode === 'image' || monochromePdf;
+      const preserveRules = !raster && !pdfPrinter
+        ? (doc, signal) => preservePrintRules(doc, PDFLib, signal, pdfContentTokens, readContent) : undefined;
       const duplex = $('prDuplex').value, color = $('prColor').value, printer = $('prPrinter').value;
       const whole = { first: 1, last: idxs.length, copy: 0 };
       const batches = pdfPrinter ? [whole] : printBatches([whole], duplex, copies);
@@ -8141,14 +8144,14 @@ $('prOk').onclick = async () => {
           bytes = await makePdfPrintCopy(PDFLib, bytes, { copies, orientation: orient, paper, signal: signal, name, flattenAnnotations: flattenPrintAnnotations });
         signal.throwIfAborted();
         if (!pdfPrinter && orient === 'auto') {
-          ({ bytes, mediaRuns: runs } = await alignPrinterMedia(PDFLib, bytes, runs, signal, feedLandscape));
+          ({ bytes, mediaRuns: runs } = await alignPrinterMedia(PDFLib, bytes, runs, signal, feedLandscape, !fitPhysical && preserveRules));
           signal.throwIfAborted();
         }
         if (fitPhysical) {
           const sheets = await Promise.all(runs.map(async run => ({
             last: run.last, sheet: await printableSheet(printer, run.width, run.height),
           })));
-          bytes = await makePdfPrintCopy(PDFLib, bytes, { copies: 1, name, signal, sheets, flattenAnnotations: flattenPrintAnnotations });
+          bytes = await makePdfPrintCopy(PDFLib, bytes, { copies: 1, name, signal, sheets, preserveRules, flattenAnnotations: flattenPrintAnnotations });
           runs = runs.map((run, i) => ({ ...run, width: sheets[i].sheet.width, height: sheets[i].sheet.height }));
         }
         return { bytes, runs };
