@@ -46,6 +46,7 @@ public sealed class TabSession : INotifyPropertyChanged
     public bool IsTemporaryPrint => TemporaryPrintPath is not null;
     internal bool IsAwaitingPresentation { get; set; } = true;
     public bool ViewReady { get; internal set; }
+    internal string? StartupError { get; set; }
     internal int PaintedThemeRevision { get; set; }
     internal TaskCompletionSource<bool>? StagedFrame { get; set; }
     internal TaskCompletionSource<bool>? BlankPresentation { get; set; }
@@ -56,6 +57,7 @@ public sealed class TabSession : INotifyPropertyChanged
     internal int SaveTargetRevision { get; set; }
     public bool HasDocument { get; internal set; }
     public bool IsUnloaded { get; internal set; }
+    internal bool WasReleasedForMemory { get; private set; }
     internal Task? ReloadTask { get; set; }
     public bool PasteClipboardOnReady { get; internal set; }
     public bool RestoreFromAutosave { get; internal set; }
@@ -66,6 +68,7 @@ public sealed class TabSession : INotifyPropertyChanged
     public long LastViewedTimestamp { get; internal set; }
     public long LastUsedTimestamp { get; private set; }
     public bool CanClose => true;
+    internal TaskCompletionSource Closed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public string TabToolTip
     {
@@ -106,7 +109,13 @@ public sealed class TabSession : INotifyPropertyChanged
         pendingRead = read(readCancellation.Token);
     }
 
-    internal Task<CoreWebView2SharedBuffer>? TakeFileRead()
+    internal Task<CoreWebView2SharedBuffer> ReadForOpen(Func<CancellationToken, Task<CoreWebView2SharedBuffer>> read)
+    {
+        if (pendingRead is null) BeginFileRead(read);
+        return TakeFileRead()!;
+    }
+
+    private Task<CoreWebView2SharedBuffer>? TakeFileRead()
     {
         var task = pendingRead;
         pendingRead = null;
@@ -159,6 +168,7 @@ public sealed class TabSession : INotifyPropertyChanged
         {
             if (_isActive == value) return;
             _isActive = value;
+            if (!value) LastViewedTimestamp = Stopwatch.GetTimestamp();
             OnPropertyChanged();
         }
     }
@@ -189,8 +199,9 @@ public sealed class TabSession : INotifyPropertyChanged
         OnPropertyChanged(nameof(TabToolTip));
     }
 
-    internal void CloseController()
+    internal void CloseController(bool releaseIdlePreview = false)
     {
+        WasReleasedForMemory = releaseIdlePreview;
         DiscardFileRead();
         PrintJob?.Cancel();
         PrintJob = null;
@@ -202,6 +213,7 @@ public sealed class TabSession : INotifyPropertyChanged
         BlankPresentation = null;
         IsAwaitingPresentation = true;
         ViewReady = false;
+        StartupError = null;
         PaintedThemeRevision = 0;
         DocumentSent = false;
         IsUnloaded = true;
@@ -264,6 +276,7 @@ internal static class TabRegistry
         }
         All.Remove(session.Id);
         session.Owner = null;
+        session.Closed.TrySetResult();
         session.CloseController();
         if (deleteTemporaryPrint) session.ReleaseTemporaryPrint();
     }

@@ -41,7 +41,7 @@ test('startup reads existing skin without opening the recovery database', async 
   }
 });
 
-test('the caption follows the active tab through native and browser loading', async () => {
+test('startup keeps document loading below the native tab strip', async () => {
   const base = new URL('../../windows/PdfEditor.Preview/', import.meta.url);
   const [host, xaml, html] = await Promise.all([
     readFile(new URL('MainWindow.xaml.cs', base), 'utf8'),
@@ -49,9 +49,10 @@ test('the caption follows the active tab through native and browser loading', as
     renderEditorHtml(),
   ]);
   assert.ok(html.indexOf('html[data-booting]') < html.indexOf('<script src='));
-  assert.match(xaml, /x:Name="LoadingCaption" Grid.Row="0"[^>]*LoadingBackgroundBrush/);
-  assert.match(host, /_activeSession = session;\s*if \(previous != session [^\n]+\)\s*SetLoadingCaption\(session.IsAwaitingPresentation\)/);
-  assert.match(host, /session.IsAwaitingPresentation = false;\s*if \(session == _activeSession\) SetLoadingCaption\(false\)/);
+  assert.match(xaml, /x:Name="NativeChrome"\s+Grid.Row="0"/);
+  assert.match(xaml, /<Grid Grid.Row="1"\s+x:Name="ContentHost">[\s\S]*?x:Name="LoadingOverlay"/);
+  assert.match(xaml, /x:Name="StartupLoadingOverlay"\s+Grid.Row="1"/);
+  assert.doesNotMatch(xaml + host, /LoadingCaption|StartupLoadingCloseButton/);
 });
 
 test('a returning tab applies the host theme before acknowledging a painted frame', async () => {

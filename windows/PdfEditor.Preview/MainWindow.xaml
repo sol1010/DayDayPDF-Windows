@@ -488,6 +488,11 @@
                                    Foreground="{DynamicResource ChromeTextBrush}"
                                    FontSize="12.5"
                                    Text="" />
+                        <StackPanel x:Name="TabLoadingActions" Orientation="Horizontal" HorizontalAlignment="Center"
+                                    VerticalAlignment="Center" Margin="0,220,0,0" Visibility="Collapsed">
+                            <Button Content="다시 시도" Padding="10,4" Margin="0,0,6,0" Click="OnRetryTabLoad" />
+                            <Button Content="탭 닫기" Padding="10,4" Click="OnCloseLoadingTab" />
+                        </StackPanel>
                     </Grid>
                 </Border>
             </Grid>
@@ -516,18 +521,6 @@
                          BorderThickness="0"
                          IsIndeterminate="True"
                          Visibility="Collapsed" />
-            <Border x:Name="LoadingCaption" Grid.Row="0" Panel.ZIndex="1001"
-                    Background="{DynamicResource LoadingBackgroundBrush}" />
-            <Button x:Name="StartupLoadingCloseButton"
-                    Grid.RowSpan="2"
-                    Panel.ZIndex="1002"
-                    HorizontalAlignment="Right"
-                    VerticalAlignment="Top"
-                    Content="&#xE8BB;"
-                    ToolTip="닫기"
-                    Click="OnCloseClick"
-                    Style="{StaticResource CloseCaptionButtonStyle}"
-                    Visibility="Collapsed" />
             <Border x:Name="TopResizeGrip"
                     Grid.RowSpan="2"
                     Panel.ZIndex="1000"

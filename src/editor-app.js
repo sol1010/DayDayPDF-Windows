@@ -300,6 +300,7 @@ const desktopClipboardGets = new Map();
 const clipboardSerializeJobs = new Map();
 let clipboardSerializeWorker = null;
 let desktopDocumentQueue = Promise.resolve();
+let desktopViewReady = false;
 
 const WINDOWS_EDIT_BUTTONS = Object.freeze([
   'btnUndo', 'btnRedo', 'btnRotL', 'btnRotR', 'btnBlank',
@@ -13616,10 +13617,10 @@ function waitForStartupContentPaint() {
 windowTransfer.setStartupPromise((async () => {
   let restored = false;
   let receivedDetached = false;
+  const restoreMode = desktopViewMode ? new URLSearchParams(location.search).get('restore') : null;
+  const resumingPreview = restoreMode === 'idle';
   try {
-    const desktopRestoreRequested = desktopViewMode &&
-      new URLSearchParams(location.search).get('restore') === '1';
-    if (desktopViewMode && !desktopRestoreRequested) return;
+    if (desktopViewMode && restoreMode !== '1' && !resumingPreview) return;
     if (!autosaveEnabled) {
       await withStartupTimeout(
         clearAutosave(),
@@ -13634,10 +13635,10 @@ windowTransfer.setStartupPromise((async () => {
         '이전 작업 저장소가 응답하지 않습니다',
       );
       if (s && s.docs && s.docs.length) {
-        spin(true, '이전 작업 여는 중...');
+        if (!resumingPreview) spin(true, '이전 작업 여는 중...');
         await restoreAutosavedSession(s);
         restored = true;
-        toast('세션 복구 완료 (' + editorStore.documents.length + '개 문서)');
+        if (!resumingPreview) toast('세션 복구 완료 (' + editorStore.documents.length + '개 문서)');
       }
     }
     if (detachToken && !restored) {
@@ -13646,7 +13647,8 @@ windowTransfer.setStartupPromise((async () => {
     }
   } catch (e) {
     console.error(e);
-    toast((detachToken ? '새 창 분리 실패: ' : '복구 실패: ') + (e.message || e).toString().slice(0, 70), 4500);
+    const message = detachToken ? '새 창 분리 실패: ' : resumingPreview ? '탭 다시 열기 실패: ' : '복구 실패: ';
+    toast(message + (e.message || e).toString().slice(0, 70), 4500);
   } finally { spin(false); }
   if (restored || receivedDetached) await waitForStartupContentPaint();
 })());
@@ -13968,6 +13970,10 @@ async function openDesktopSharedDocument(metadata, bytes) {
 
 function handleDesktopHostCommand(message) {
   if (!desktopViewMode || !message || typeof message !== 'object') return;
+  if (message.cmd === 'check-view-ready') {
+    if (desktopViewReady) desktopHost.send({ type: 'view-ready', apiVersion: 4 });
+    return;
+  }
   if (message.cmd === 'background-preview') {
     const paused = message.paused === true;
     if (backgroundPreviewPaused === paused) return;
@@ -14520,6 +14526,7 @@ mountEditorControllers();
 if (desktopViewMode) {
   desktopHost.send({ type: 'recovery-policy', apiVersion: 4, enabled: startupMode === 'resume' });
   Promise.resolve(window.pdfEditorStartupPromise).catch(() => {}).finally(() => {
+    desktopViewReady = true;
     desktopHost.send({ type: 'view-ready', apiVersion: 4 });
     publishDesktopDocumentState();
   });

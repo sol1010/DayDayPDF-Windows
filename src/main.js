@@ -11,7 +11,6 @@ async function finishBootSplash() {
   if (bootSplash && !document.hidden) {
     const duration = 100;
     const fade = bootSplash.animate([{ opacity: 1 }, { opacity: 0 }], { duration, fill: 'forwards' });
-    window.chrome?.webview?.postMessage({ type: 'presentation-fading', apiVersion: 4, duration });
     const finishWhenHidden = () => { if (document.hidden) fade.finish(); };
     document.addEventListener('visibilitychange', finishWhenHidden);
     try { await fade.finished; }

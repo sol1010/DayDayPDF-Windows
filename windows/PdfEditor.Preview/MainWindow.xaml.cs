@@ -73,6 +73,7 @@ public partial class MainWindow : Window
     private static MainWindow? _lastActiveWindow;
     private static IntPtr _controllerParkingHostHandle;
     private const int RecentInactiveControllerCount = 5;
+    private const int LowMemoryRecentInactiveCount = 2;
     private const int ControllerTrimThreshold = 12;
     private static readonly TimeSpan IdleUnloadAfter = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan IdleFlushTimeout = TimeSpan.FromMinutes(2);
@@ -137,6 +138,7 @@ public partial class MainWindow : Window
     private bool _controllerBoundsUpdatePending;
     private bool _liveDockQueued;
     private bool _startupOverlayDismissed;
+    private TabSession? _waitingForView;
     private Color _loadingBackground;
     private string _editorTheme = "dark";
     private System.Drawing.Color ControllerBackground =>
@@ -196,10 +198,7 @@ public partial class MainWindow : Window
         {
             _startupProgressTimer.Stop();
             if (!_startupOverlayDismissed && StartupLoadingOverlay.Visibility == Visibility.Visible)
-            {
                 StartupLoadingProgress.Visibility = Visibility.Visible;
-                StartupLoadingCloseButton.Visibility = Visibility.Visible;
-            }
         };
         _startupReadyTimeoutTimer.Tick += (_, _) =>
         {
@@ -213,12 +212,7 @@ public partial class MainWindow : Window
                 ProductTitle, MessageBoxButton.OK, MessageBoxImage.Error);
             Close();
         };
-        _contentProgressTimer.Tick += (_, _) =>
-        {
-            _contentProgressTimer.Stop();
-            if (LoadingOverlay.Visibility == Visibility.Visible)
-                ContentLoadingProgress.Visibility = Visibility.Visible;
-        };
+        _contentProgressTimer.Tick += OnContentProgressTick;
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
         SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
     }
@@ -294,7 +288,6 @@ public partial class MainWindow : Window
             LoadingOverlay.Visibility = Visibility.Collapsed;
             StartupLoadingOverlay.Visibility = Visibility.Collapsed;
             StartupLoadingProgress.Visibility = Visibility.Collapsed;
-            SetLoadingCaption(false);
             MessageBox.Show(this,
                 "Windows 편집기를 시작하지 못했습니다.\n\n" + error.Message,
                 ProductTitle, MessageBoxButton.OK, MessageBoxImage.Error);
@@ -324,6 +317,11 @@ public partial class MainWindow : Window
         };
         TabRegistry.Register(session, this);
         NativeTabs.Add(session);
+        if (activate)
+        {
+            SelectOnlyNativeTab(session);
+            ActivateSession(session);
+        }
         if (!_startupOverlayDismissed && session.PendingOpenPath is not null)
         {
             _startupStage = "PDF 여는 중…";
@@ -334,8 +332,8 @@ public partial class MainWindow : Window
         string stage = "WebView2 Controller 생성";
         try
         {
-            CoreWebView2Controller controller =
-                await _environment.CreateCoreWebView2ControllerAsync(EnsureControllerParkingHostHandle());
+            var controller = await CreateTabControllerAsync(_environment, session);
+            if (controller is null) return session;
             if (session.Owner is not { } owner || owner._closing)
             {
                 controller.Close();
@@ -354,11 +352,7 @@ public partial class MainWindow : Window
             controller.CoreWebView2.Navigate($"{LocalViewUrl}?tab={session.Id:N}{startup}");
 
             stage = "초기 탭 활성화";
-            if ((activate && owner == this) || owner._activeSession == session)
-            {
-                owner.SelectOnlyNativeTab(session);
-                owner.ActivateSession(session);
-            }
+            if (owner._activeSession == session) owner.ActivateSession(session);
             owner.RefreshTitle();
             if (!activate && owner.NativeTabs.Count > ControllerTrimThreshold) owner.TrimInactiveControllers();
             return session;
@@ -366,9 +360,15 @@ public partial class MainWindow : Window
         catch (Exception error)
         {
             var failedOwner = session.Owner;
-            failedOwner?.NativeTabs.Remove(session);
+            if (failedOwner is null || failedOwner._closing) return session;
+            failedOwner.NativeTabs.Remove(session);
             TabRegistry.Close(session, deleteTemporaryPrint: false);
-            failedOwner?.RefreshTitle();
+            if (failedOwner._activeSession == session)
+            {
+                failedOwner._activeSession = null;
+                if (failedOwner.NativeTabs.LastOrDefault() is { } other) failedOwner.ActivateSession(other);
+            }
+            failedOwner.RefreshTitle();
             throw new InvalidOperationException(
                 $"{stage} 단계에서 실패했습니다. (HRESULT 0x{error.HResult:X8})\n{error.Message}", error);
         }
@@ -403,8 +403,9 @@ public partial class MainWindow : Window
                 titleOverride: saved.Title,
                 sessionId: recovery ? saved.Id : null,
                 restoreFromAutosave: recovery);
-            if (activate is null || saved.Active) activate = session;
+            if (session.Owner == this && (activate is null || saved.Active)) activate = session;
         }
+        if (activate?.Owner != this) activate = _activeSession ?? NativeTabs.FirstOrDefault();
         if (activate is not null)
         {
             SelectOnlyNativeTab(activate);
@@ -414,6 +415,20 @@ public partial class MainWindow : Window
         {
             await CreateTabAsync(null, activate: true);
         }
+    }
+
+    private async Task<CoreWebView2Controller?> CreateTabControllerAsync(CoreWebView2Environment environment, TabSession session)
+    {
+        var creation = environment.CreateCoreWebView2ControllerAsync(EnsureControllerParkingHostHandle());
+        if (await Task.WhenAny(creation, session.Closed.Task) == creation) return await creation;
+        _ = CloseUnusedControllerAsync(creation);
+        return null;
+    }
+
+    private static async Task CloseUnusedControllerAsync(Task<CoreWebView2Controller> creation)
+    {
+        try { (await creation).Close(); }
+        catch (Exception error) { System.Diagnostics.Trace.WriteLine(error.Message); }
     }
 
     private void ConfigureWebView(TabSession session)
@@ -460,20 +475,8 @@ public partial class MainWindow : Window
 
     private void OnNavigationCompleted(TabSession session, CoreWebView2NavigationCompletedEventArgs e)
     {
-        if (e.IsSuccess) return;
-        FinishLoadingCaption(session);
-        if (session == _activeSession)
-        {
-            StopContentProgressDelay();
-            _startupProgressTimer.Stop();
-            _startupReadyTimeoutTimer.Stop();
-            LoadingOverlay.Visibility = Visibility.Collapsed;
-            StartupLoadingOverlay.Visibility = Visibility.Collapsed;
-            StartupLoadingProgress.Visibility = Visibility.Collapsed;
-            MessageBox.Show(this,
-                "내장 편집기 화면을 불러오지 못했습니다.\n\n" + e.WebErrorStatus,
-                ProductTitle, MessageBoxButton.OK, MessageBoxImage.Error);
-        }
+        if (e.IsSuccess || e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
+        RecordTabStartupError(session, $"편집 화면을 열 수 없습니다. ({e.WebErrorStatus})");
     }
 
     private async void OnProcessFailed(TabSession session, string failureKind)
@@ -484,7 +487,7 @@ public partial class MainWindow : Window
         session.CloseController();
         if (session.IsDirty || session.DocPath is null)
         {
-            FinishLoadingCaption(session);
+            session.IsAwaitingPresentation = false;
             if (wasActive)
             {
                 LoadingOverlay.Visibility = Visibility.Visible;
@@ -589,18 +592,7 @@ public partial class MainWindow : Window
             if (type == "startup-error")
             {
                 if (GetInt32(root, "apiVersion") != HostApiVersion) return;
-                _startupProgressTimer.Stop();
-                _startupReadyTimeoutTimer.Stop();
-                StopContentProgressDelay();
-                LoadingOverlay.Visibility = Visibility.Collapsed;
-                StartupLoadingOverlay.Visibility = Visibility.Collapsed;
-                StartupLoadingProgress.Visibility = Visibility.Collapsed;
-                SetLoadingCaption(false);
-                MessageBox.Show(this,
-                    "편집기를 불러오지 못했습니다.\n\n" +
-                    (GetString(root, "message") ?? "알 수 없는 오류"),
-                    ProductTitle, MessageBoxButton.OK, MessageBoxImage.Error);
-                Close();
+                RecordTabStartupError(session, GetString(root, "message") ?? "편집기를 시작할 수 없습니다.");
                 return;
             }
 
@@ -624,21 +616,9 @@ public partial class MainWindow : Window
                 return;
             }
 
-            if (type == "presentation-fading" && GetInt32(root, "apiVersion") == HostApiVersion)
-            {
-                if (session == _activeSession && session.IsAwaitingPresentation)
-                {
-                    int duration = Math.Clamp(GetInt32(root, "duration"), 0, 1000);
-                    var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(duration));
-                    LoadingCaption.BeginAnimation(OpacityProperty, fade);
-                    StartupLoadingCloseButton.BeginAnimation(OpacityProperty, fade);
-                }
-                return;
-            }
-
             if (type == "presentation-ready" && GetInt32(root, "apiVersion") == HostApiVersion)
             {
-                FinishLoadingCaption(session);
+                session.IsAwaitingPresentation = false;
                 session.BlankPresentation?.TrySetResult(true);
                 session.BlankPresentation = null;
                 return;
@@ -646,7 +626,8 @@ public partial class MainWindow : Window
 
             if (type == "view-ready")
             {
-                if (GetInt32(root, "apiVersion") != HostApiVersion) return;
+                if (session.ViewReady || GetInt32(root, "apiVersion") != HostApiVersion) return;
+                session.StartupError = null;
                 session.ViewReady = true;
                 SendTabTheme(session);
                 if (((App)Application.Current).Updates is { } startupUpdates) SendHostCommand(session, startupUpdates.Snapshot);
@@ -1100,16 +1081,11 @@ public partial class MainWindow : Window
             }
             else
             {
-                session = await CreateTabAsync(path, activate: false, readWhileStarting: first == null);
+                session = await CreateTabAsync(path, activate: first == null, readWhileStarting: first == null);
             }
-            first ??= session;
+            if (session.Owner == this) first ??= session;
         }
-        if (first?.Owner == this)
-        {
-            SelectOnlyNativeTab(first);
-            ActivateSession(first);
-        }
-        else if (existing is not null) ActivateExistingSession(existing);
+        if (first is null && existing?.Owner == this) ActivateExistingSession(existing);
     }
 
     private async Task MergeLaunchRequestAsync(string[] paths)
@@ -1178,10 +1154,14 @@ public partial class MainWindow : Window
         var file = new FileInfo(path);
         if (command == "open-document")
             SendHostCommand(session, new { cmd = "prepare-document" });
-        var pending = command == "open-document" ? session.TakeFileRead() : null;
         var controller = session.Controller;
         CoreWebView2SharedBuffer buffer;
-        try { buffer = await (pending ?? ReadFileBufferAsync(path, CancellationToken.None)); }
+        try
+        {
+            buffer = command == "open-document"
+                ? await session.ReadForOpen(stop => ReadFileBufferAsync(path, stop))
+                : await ReadFileBufferAsync(path, CancellationToken.None);
+        }
         catch (OperationCanceledException) when (session.Controller != controller || session.Owner is null) { return; }
         if (session.Controller != controller || session.WebView is null)
         {
@@ -1456,8 +1436,6 @@ public partial class MainWindow : Window
         foreach (TabSession tab in NativeTabs)
             tab.IsActive = tab == session;
         _activeSession = session;
-        if (previous != session || session.IsAwaitingPresentation != (LoadingCaption.Visibility == Visibility.Visible))
-            SetLoadingCaption(session.IsAwaitingPresentation);
         RefreshActivityStatus();
         PendingIdleFlush.Remove(session.Id);
         session.LastViewedTimestamp = Stopwatch.GetTimestamp();
@@ -1468,8 +1446,8 @@ public partial class MainWindow : Window
         if (previous is not null && previous != session && previous != _themeCoverTab) ParkController(previous);
         SetSessionMemoryTarget(session, IsActive);
         LoadingOverlay.Visibility = session.ViewReady ? Visibility.Collapsed : Visibility.Visible;
-        LoadingStatusText.Text = session.RestoreFromAutosave ? "이전 탭 복원 중…"
-            : session.PendingOpenPath is not null ? "PDF 여는 중…" : "편집 화면 여는 중…";
+        LoadingStatusText.Text = session.RestoreFromAutosave && !session.WasReleasedForMemory ? "이전 탭 복원 중…"
+            : session.IsUnloaded || session.WasReleasedForMemory || session.PendingOpenPath is not null ? "PDF 여는 중…" : "편집 화면 여는 중…";
         if (session.ViewReady) StopContentProgressDelay();
         else BeginContentProgressDelay();
         SetContentHostVisible(session.ViewReady);
@@ -1529,8 +1507,8 @@ public partial class MainWindow : Window
         session.RestoreFallbackTried = false;
         try
         {
-            CoreWebView2Controller controller =
-                await _environment.CreateCoreWebView2ControllerAsync(EnsureControllerParkingHostHandle());
+            var controller = await CreateTabControllerAsync(_environment, session);
+            if (controller is null) return;
             if (session.Owner is not { } owner || owner._closing)
             {
                 controller.Close();
@@ -1540,13 +1518,14 @@ public partial class MainWindow : Window
             session.Controller = controller;
             ParkController(session);
             owner.ConfigureWebView(session);
-            controller.CoreWebView2.Navigate($"{LocalViewUrl}?tab={session.Id:N}&restore=1");
+            string restore = session.WasReleasedForMemory ? "idle" : "1";
+            controller.CoreWebView2.Navigate($"{LocalViewUrl}?tab={session.Id:N}&restore={restore}");
             if (owner._activeSession == session) owner.ActivateSession(session);
         }
         catch
         {
-            session.CloseController();
-            FinishLoadingCaption(session);
+            session.CloseController(releaseIdlePreview: session.WasReleasedForMemory);
+            session.IsAwaitingPresentation = false;
             throw;
         }
     }
@@ -1567,6 +1546,11 @@ public partial class MainWindow : Window
     private async Task CloseTabAsync(TabSession session)
     {
         if (!NativeTabs.Contains(session) || _windowCloseConfirmationPending || _closingTabs.Count != 0) return;
+        if (NativeTabs.Count == 1 && !session.ViewReady && session.DocPath is null && !session.IsRecoveryCopy && session.PendingOpenPath is null)
+        {
+            Close();
+            return;
+        }
         _closingTabs.Add(session.Id);
         try { await CloseTabCoreAsync(session); }
         finally { _closingTabs.Remove(session.Id); }
@@ -1574,11 +1558,11 @@ public partial class MainWindow : Window
 
     private async Task CloseTabCoreAsync(TabSession session)
     {
-        if (session.IsDirty && !await ConfirmUnsavedChangesAsync(session)) return;
-
+        if ((session.IsDirty || (session.IsRecoveryCopy && !session.ViewReady)) && !await ConfirmUnsavedChangesAsync(session)) return;
         if (!NativeTabs.Contains(session)) return;
         long confirmedAt = session.LastUsedTimestamp;
-        if (NativeTabs.Count == 1)
+        bool loading = !session.ViewReady || session.IsAwaitingPresentation || session.IsReadingDocument || session.PendingOpenPath is not null;
+        if (NativeTabs.Count == 1 && !loading)
         {
             var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             TabSession blank = await CreateTabAsync(null, activate: false, blankPresentation: ready);
@@ -1588,27 +1572,31 @@ public partial class MainWindow : Window
             if (session.IsDirty && session.LastUsedTimestamp != confirmedAt) return;
         }
         int index = NativeTabs.IndexOf(session);
-        if (index < 0 || NativeTabs.Count < 2) return;
-        if (session == _activeSession)
+        if (index < 0) return;
+        if (NativeTabs.Count > 1 && (session == _activeSession || _activeSession is null))
         {
             TabSession next = NativeTabs[index + 1 < NativeTabs.Count ? index + 1 : index - 1];
-            await StageClosingTabReplacementAsync(session, next, confirmedAt);
+            if (!loading && session == _activeSession) await StageClosingTabReplacementAsync(session, next, confirmedAt);
             if (_closing || session.Owner != this || next.Owner != this ||
                 (session.IsDirty && session.LastUsedTimestamp != confirmedAt)) return;
-            if (session == _activeSession)
+            if (session == _activeSession || _activeSession is null)
             {
                 SelectOnlyNativeTab(next);
                 ActivateSession(next);
             }
         }
+        if (_activeSession == session) _activeSession = null;
         NativeTabs.Remove(session);
         PendingIdleFlush.Remove(session.Id);
         ShellClipboardBroker.RemovePendingFor(session);
         TabRegistry.Close(session);
+        foreach (var id in OutboundBuffers.Where(pair => pair.Value.Session == session).Select(pair => pair.Key).ToArray())
+            ReleaseOutboundBuffer(id);
         ClosedRecoveryTabs.Record([session.Id]);
         RefreshTitle();
         SaveDesktopRecoveryManifest();
         _ = DrainClosedRecoveryAsync();
+        if (NativeTabs.Count == 0 && !_closing) await CreateTabAsync(null, activate: true);
     }
 
     private async Task StageClosingTabReplacementAsync(TabSession current, TabSession next, long confirmedAt)
@@ -1646,19 +1634,22 @@ public partial class MainWindow : Window
 
     private async Task<bool> ConfirmUnsavedChangesAsync(TabSession session)
     {
-        if (session.Owner != this || !session.ViewReady || session.WebView is null) return false;
+        if (session.Owner != this) return false;
         SelectOnlyNativeTab(session);
         if (_activeSession != session) ActivateSession(session);
         else EnsureNativeTabVisible(session);
+        string? path = session.IsTemporaryPrint ? null : session.DocPath;
+        string fileName = string.IsNullOrEmpty(path) ? session.Title : Path.GetFileName(path);
+        if (!fileName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) fileName += ".pdf";
+        if (!session.ViewReady || session.WebView is null || session.IsAwaitingPresentation)
+            return ConfirmDiscardWithoutEditor(fileName);
         bool canSaveInPlace = false;
         try { canSaveInPlace = await CanSaveInPlaceAsync(session).WaitAsync(TimeSpan.FromSeconds(3)); }
         catch (TimeoutException) { }
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-        if (_activeSession != session || session.Owner != this || !session.ViewReady) return false;
-
-        string? path = session.IsTemporaryPrint ? null : session.DocPath;
-        string fileName = string.IsNullOrEmpty(path) ? session.Title : Path.GetFileName(path);
-        if (!fileName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) fileName += ".pdf";
+        if (_activeSession != session || session.Owner != this) return false;
+        if (!session.ViewReady || session.WebView is null || session.IsAwaitingPresentation)
+            return ConfirmDiscardWithoutEditor(fileName);
         string requestId = Guid.NewGuid().ToString("N");
         var completion = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var shown = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1676,9 +1667,7 @@ public partial class MainWindow : Window
             if (!completion.Task.IsCompleted && !shown.Task.IsCompleted)
             {
                 SendHostCommand(session, new { cmd = "dismiss-close-confirmation", requestId });
-                string prompt = $"{fileName}\n\n편집 화면이 응답하지 않습니다. 변경 사항을 저장하지 않고 닫을까요?";
-                return MessageBox.Show(this, prompt, ProductTitle, MessageBoxButton.YesNo,
-                    MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+                return ConfirmDiscardWithoutEditor(fileName);
             }
             string choice = await completion.Task;
             if (session.Owner != this || _activeSession != session) return false;
@@ -1691,6 +1680,10 @@ public partial class MainWindow : Window
             _pendingCloseConfirmations.Remove(requestId);
         }
     }
+
+    private bool ConfirmDiscardWithoutEditor(string fileName) =>
+        MessageBox.Show(this, $"{fileName}\n\n편집 화면을 사용할 수 없습니다. 변경 사항을 저장하지 않고 닫을까요?",
+            ProductTitle, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
 
     private async Task<bool> SaveBeforeCloseAsync(TabSession session, bool saveAs)
     {
@@ -2780,36 +2773,91 @@ public partial class MainWindow : Window
         _startupProgressTimer.Stop();
         _startupReadyTimeoutTimer.Stop();
         StartupLoadingProgress.Visibility = Visibility.Collapsed;
-        StartupLoadingCloseButton.Visibility = LoadingCaption.Visibility;
         StartupLoadingOverlay.Visibility = Visibility.Collapsed;
         SetWindowTransitionsDisabled(false);
     }
 
-    private void FinishLoadingCaption(TabSession session)
-    {
-        session.IsAwaitingPresentation = false;
-        if (session == _activeSession) SetLoadingCaption(false);
-    }
-
-    private void SetLoadingCaption(bool loading)
-    {
-        LoadingCaption.BeginAnimation(OpacityProperty, null);
-        StartupLoadingCloseButton.BeginAnimation(OpacityProperty, null);
-        LoadingCaption.Visibility = loading ? Visibility.Visible : Visibility.Collapsed;
-        if (_startupOverlayDismissed || !loading) StartupLoadingCloseButton.Visibility = LoadingCaption.Visibility;
-    }
-
     private void BeginContentProgressDelay()
     {
-        _contentProgressTimer.Stop();
-        ContentLoadingProgress.Visibility = Visibility.Collapsed;
+        if (_activeSession is not { } tab) return;
+        if (tab.StartupError is { } error)
+        {
+            _waitingForView = tab;
+            ShowTabLoadingActions(error);
+            return;
+        }
+        if (_waitingForView == tab)
+        {
+            if (TabLoadingActions.Visibility == Visibility.Visible) ShowTabLoadingActions("편집 화면을 기다리고 있습니다.");
+            return;
+        }
+        StopContentProgressDelay();
+        _waitingForView = _activeSession;
+        _contentProgressTimer.Interval = TimeSpan.FromSeconds(2);
         _contentProgressTimer.Start();
+    }
+
+    private void OnContentProgressTick(object? sender, EventArgs e)
+    {
+        _contentProgressTimer.Stop();
+        if (_closing || _activeSession is not { ViewReady: false } tab || tab != _waitingForView) return;
+        if (ContentLoadingProgress.Visibility != Visibility.Visible)
+        {
+            ContentLoadingProgress.Visibility = Visibility.Visible;
+            SendHostCommand(tab, new { cmd = "check-view-ready" });
+            _contentProgressTimer.Interval = TimeSpan.FromSeconds(13);
+            _contentProgressTimer.Start();
+            return;
+        }
+        ShowTabLoadingActions("편집 화면을 기다리고 있습니다.");
+    }
+
+    private void RecordTabStartupError(TabSession session, string message)
+    {
+        if (session.Owner != this || session.ViewReady) return;
+        session.StartupError = message;
+        if (session == _activeSession) BeginContentProgressDelay();
+    }
+
+    private void ShowTabLoadingActions(string message)
+    {
+        _contentProgressTimer.Stop();
+        DismissStartupLoadingOverlay();
+        LoadingOverlay.Visibility = Visibility.Visible;
+        ContentLoadingProgress.Visibility = Visibility.Collapsed;
+        LoadingStatusText.Text = message;
+        TabLoadingActions.Visibility = Visibility.Visible;
+    }
+
+    private void OnRetryTabLoad(object sender, RoutedEventArgs e)
+    {
+        if (_activeSession is not { ViewReady: false } tab || tab != _waitingForView) return;
+        tab.StartupError = null;
+        StopContentProgressDelay();
+        LoadingStatusText.Text = "편집 화면 여는 중…";
+        BeginContentProgressDelay();
+        if (tab.WebView is { } web)
+        {
+            try { web.Reload(); }
+            catch (Exception error) when (error is InvalidOperationException or COMException)
+            {
+                RecordTabStartupError(tab, "편집 화면을 다시 열 수 없습니다.");
+            }
+        }
+        else if (tab.IsUnloaded) BeginReloadUnloadedSession(tab);
+    }
+
+    private async void OnCloseLoadingTab(object sender, RoutedEventArgs e)
+    {
+        if (_activeSession is { } tab && tab == _waitingForView) await CloseTabAsync(tab);
     }
 
     private void StopContentProgressDelay()
     {
         _contentProgressTimer.Stop();
+        _waitingForView = null;
         ContentLoadingProgress.Visibility = Visibility.Collapsed;
+        TabLoadingActions.Visibility = Visibility.Collapsed;
     }
 
     private void NotifyControllersOfParentMove()
@@ -2875,11 +2923,11 @@ public partial class MainWindow : Window
                     SendHostCommand(tab, new { cmd = "trim-preview-cache" });
         }
         bool overBudget = NativeTabs.Count(tab => tab.Controller is not null) > ControllerTrimThreshold;
-        HashSet<Guid> recentInactive = GetRecentInactiveControllerIds();
-        foreach (TabSession session in NativeTabs.OrderBy(tab => tab.LastUsedTimestamp))
+        HashSet<Guid> recentInactive = GetRecentInactiveControllerIds(lowMemory);
+        foreach (TabSession session in NativeTabs.OrderBy(tab => tab.LastViewedTimestamp).ThenBy(tab => tab.LastUsedTimestamp))
         {
             if (session == _activeSession || session == _printPreparationOwner || !session.CanUnloadPreview ||
-                (!lowMemory && recentInactive.Contains(session.Id))) continue;
+                recentInactive.Contains(session.Id) || WasViewedRecently(session)) continue;
             if (PendingIdleFlush.TryGetValue(session.Id, out var pending))
             {
                 if (Stopwatch.GetElapsedTime(pending.StartedTimestamp) < IdleFlushTimeout) continue;
@@ -2895,10 +2943,14 @@ public partial class MainWindow : Window
         }
     }
 
-    private HashSet<Guid> GetRecentInactiveControllerIds() => NativeTabs
-        .Where(session => session != _activeSession && session.Controller is not null)
-        .OrderByDescending(session => session.LastUsedTimestamp)
-        .Take(RecentInactiveControllerCount)
+    private static bool WasViewedRecently(TabSession session) => session.LastViewedTimestamp != 0 &&
+        Stopwatch.GetElapsedTime(session.LastViewedTimestamp) < IdleUnloadAfter;
+
+    private HashSet<Guid> GetRecentInactiveControllerIds(bool lowMemory) => NativeTabs
+        .Where(session => session != _activeSession && session.Controller is not null && (!lowMemory || session.LastViewedTimestamp != 0))
+        .OrderByDescending(session => session.LastViewedTimestamp)
+        .ThenByDescending(session => session.LastUsedTimestamp)
+        .Take(lowMemory ? LowMemoryRecentInactiveCount : RecentInactiveControllerCount)
         .Select(session => session.Id)
         .ToHashSet();
 
@@ -2910,8 +2962,8 @@ public partial class MainWindow : Window
         PendingIdleFlush.Remove(session.Id);
         if (!flushSucceeded || session.Owner != this ||
             session == _activeSession || session == _printPreparationOwner || !session.CanUnloadPreview ||
-            (!IsPhysicalMemoryLow() && GetRecentInactiveControllerIds().Contains(session.Id))) return;
-        session.CloseController();
+            WasViewedRecently(session) || GetRecentInactiveControllerIds(IsPhysicalMemoryLow()).Contains(session.Id)) return;
+        session.CloseController(releaseIdlePreview: true);
     }
 
     private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
@@ -2935,7 +2987,7 @@ public partial class MainWindow : Window
         {
             e.Cancel = true;
             if (!_windowCloseConfirmationPending && _closingTabs.Count == 0)
-                _ = CloseWindowsAsync([this]);
+                Dispatcher.BeginInvoke(() => _ = CloseWindowsAsync([this]));
             return;
         }
         if (!_normalCloseRecorded) SaveDesktopRecoveryManifest([this]);

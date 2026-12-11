@@ -164,10 +164,8 @@ test('PC loading UI keeps the normal top-right close affordance and never hides 
   assert.match(main, /setTimeout\(\(\) => bootSplash\?\.classList\.add\('showProgress'\), 2000\)/);
   assert.match(main, /document\.documentElement\.removeAttribute\('data-booting'\)/);
   assert.match(main, /type: 'startup-error'/);
-  assert.match(xaml,
-    /x:Name="StartupLoadingCloseButton"[\s\S]{0,400}Content="&#xE8BB;"[\s\S]{0,240}CloseCaptionButtonStyle/);
-  assert.match(host,
-    /StartupLoadingProgress\.Visibility = Visibility\.Visible;[\s\S]{0,120}StartupLoadingCloseButton\.Visibility = Visibility\.Visible/);
+  assert.match(xaml, /x:Name="TabCloseButton"[\s\S]{0,650}Click="OnNativeTabCloseClick"/);
+  assert.match(xaml, /Content="&#xE8BB;"[\s\S]{0,180}Click="OnCloseClick"/);
   const ready = host.slice(host.indexOf('if (type == "view-ready")'), host.indexOf('if (type == "window-resize")'));
   assert.match(ready, /DismissStartupLoadingOverlay\(\);[\s\S]*?dismiss-boot-splash[\s\S]*?await SendPendingDocumentAsync/);
   assert.match(host, /window\.RefreshActivityStatus\(\);\s*foreach \(TabSession tab/);
@@ -233,13 +231,51 @@ test('the visible splash finishes its 100ms fade and a parked tab can finish imm
     runInNewContext(bootstrap, { window, document, Event, setTimeout, clearTimeout });
     const done = listeners.get('pdf-editor-dismiss-boot-splash')();
     if (!hidden) {
-      assert.deepEqual(events, ['presentation-fading']);
+      assert.deepEqual(events, []);
       document.hidden = true;
       listeners.get('visibilitychange')();
     }
     await done;
     assert.deepEqual(events.slice(-3), ['removed', 'pdf-editor-ready', 'presentation-ready']);
-    assert.equal(events.includes('presentation-fading'), !hidden);
     assert.equal(listeners.has('visibilitychange'), false);
+  }
+});
+
+test('resuming a discarded preview restores its document silently and crash recovery reports completion', async () => {
+  const source = await readFile(new URL('../../src/editor-app.js', import.meta.url), 'utf8');
+  const start = source.indexOf('windowTransfer.setStartupPromise((async () => {');
+  const end = source.indexOf('})());', start);
+  assert.ok(start >= 0 && end > start);
+  for (const mode of ['', 'idle', '1']) {
+    const messages = [], events = [];
+    let done;
+    runInNewContext(source.slice(start, end + 6), {
+      URLSearchParams, location: { search: mode ? '?restore=' + mode : '' }, desktopViewMode: true,
+      windowTransfer: { setStartupPromise(promise) { done = promise; } },
+      autosaveEnabled: true, autosaveSessionKey: 'tab', STARTUP_STORAGE_TIMEOUT_MS: 1000,
+      idbGet: async () => ({ docs: ['document'] }), withStartupTimeout: promise => promise,
+      restoreAutosavedSession: async session => events.push(...session.docs),
+      waitForStartupContentPaint: async () => events.push('paint'), detachToken: null,
+      editorStore: { documents: ['document'] },
+      spin(on, message) { if (on) messages.push(message); }, toast(message) { messages.push(message); },
+    });
+    await done;
+    assert.deepEqual(events, mode ? ['document', 'paint'] : []);
+    assert.equal(messages.length, mode === '1' ? 2 : 0);
+  }
+});
+
+test('the desktop editor acknowledges a readiness probe only after its startup finishes', async () => {
+  const source = await readFile(new URL('../../src/editor-app.js', import.meta.url), 'utf8');
+  const start = source.indexOf('function handleDesktopHostCommand(message)');
+  const end = source.indexOf("  if (message.cmd === 'background-preview')", start);
+  assert.ok(start >= 0 && end > start);
+  const probe = source.slice(start, end) + '}';
+  for (const ready of [false, true]) {
+    const messages = [];
+    runInNewContext(probe + "\nhandleDesktopHostCommand({ cmd: 'check-view-ready' });", {
+      desktopViewMode: true, desktopViewReady: ready, desktopHost: { send: message => messages.push(message.type) },
+    });
+    assert.deepEqual(messages, ready ? ['view-ready'] : []);
   }
 });
