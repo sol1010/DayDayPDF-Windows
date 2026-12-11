@@ -14,10 +14,84 @@ async function preview(page,source){
  await page.waitForFunction(source=>document.querySelector('#prPrevBox').getAttribute('aria-busy')==='false'&&document.querySelector('#prPreview').style.visibility==='visible'&&document.querySelector('#prPreviewSource').textContent===String(source),source);
  return page.locator('#prPreview').evaluate(c=>c.toDataURL());
 }
+async function checkPreviewPan(page) {
+  const box = page.locator('#prPrevBox'), canvas = page.locator('#prPreview');
+  const pixels = await canvas.evaluate(c => c.toDataURL());
+  const frame = await box.boundingBox();
+  const x = Math.round(frame.x + frame.width / 2), y = Math.round(frame.y + frame.height / 2);
+  await page.mouse.move(x, y);
+  const before = await canvas.boundingBox();
+  await page.keyboard.down('Space');
+  await page.mouse.down();
+  const held = await canvas.boundingBox();
+  assert.ok(Math.abs(held.x-before.x) <= 1 && Math.abs(held.y-before.y) <= 1, 'no jump on grab');
+  await page.mouse.move(x+42, y+32, {steps:4});
+  const moved = await canvas.boundingBox();
+  assert.ok(Math.abs(moved.x-before.x-42) <= 1 && Math.abs(moved.y-before.y-32) <= 1, 'paper follows the drag on both axes');
+  await page.keyboard.up('Space');
+  await page.mouse.move(x+70, y+60);
+  await page.mouse.up();
+  assert.deepEqual(await canvas.boundingBox(), moved, 'releasing Space ends the pan');
+  assert.equal(await canvas.evaluate(c => c.toDataURL()), pixels, 'pan preserves printed page content');
+}
+async function checkPreviewCursorZoom(page) {
+  const report = await page.evaluate(async () => {
+    const box = document.querySelector('#prPrevBox'), canvas = document.querySelector('#prPreview');
+    const frame = box.getBoundingClientRect();
+    const wheel = (x, y, deltaY) => box.dispatchEvent(new WheelEvent('wheel', {
+      clientX:x, clientY:y, deltaY, ctrlKey:true, bubbles:true, cancelable:true,
+    }));
+    const settle = () => new Promise((resolve,reject) => {
+      const until = performance.now() + 10000;
+      function check() {
+        if (box.getAttribute('aria-busy') === 'false') resolve();
+        else if (performance.now() > until) reject(Error('Preview render timed out'));
+        else requestAnimationFrame(check);
+      }
+      check();
+    });
+    let error = 0, visible = true;
+    let anchor;
+    function sample(x, y, delta) {
+      const before = canvas.getBoundingClientRect();
+      const fx = (x-before.left)/before.width, fy = (y-before.top)/before.height;
+      wheel(x,y,delta);
+      anchor = () => {
+        const r = canvas.getBoundingClientRect();
+        error = Math.max(error, Math.abs(r.left+fx*r.width-x), Math.abs(r.top+fy*r.height-y));
+        visible &&= canvas.style.visibility === 'visible';
+      };
+      anchor();
+    }
+    const x = Math.round(frame.left+frame.width*.74), y = Math.round(frame.top+frame.height*.26);
+    const r0 = canvas.getBoundingClientRect(), u = (x-r0.left)/r0.width, v = (y-r0.top)/r0.height;
+    let persistentError = 0;
+    const checkPos = () => {
+      const r = canvas.getBoundingClientRect();
+      persistentError = Math.max(persistentError, Math.abs(r.left+u*r.width-x), Math.abs(r.top+v*r.height-y));
+    };
+    for(const delta of [-100,-100,-100,-100,-100,-100,-100,-100,100,100,100,100,100,100,100,100]) {
+      sample(x,y,delta); checkPos();
+    }
+    await settle(); checkPos();
+    sample(x,y,-100); await settle(); anchor();
+    sample(x,y,100); await settle(); anchor();
+    for (let i=0; i<10; i++) sample(x-i*4, y+i*3, -100);
+    await settle(); anchor();
+    const hi = document.querySelector('#prPreviewZoom').textContent;
+    for (let i=0; i<16; i++) sample(x-40+i*2, y+24-i, 100);
+    await settle(); anchor();
+    return {error, persistentError, visible, hi, lo:document.querySelector('#prPreviewZoom').textContent};
+  });
+  assert.ok(report.visible && report.error <= 1.5 && report.persistentError <= 1, JSON.stringify(report));
+  assert.equal(report.hi,'400%'); assert.equal(report.lo,'40%');
+  return Math.max(report.error, report.persistentError);
+}
 async function check(page,label,pc=false){
  await page.keyboard.press('Control+p');await preview(page,1);
  assert.equal(await page.locator('#prPreviewTotal').innerText(),'10');assert.ok(await page.locator('#prPreviewPrev').isDisabled());
- const first=await preview(page,1);
+ const first=await preview(page,1); await checkPreviewPan(page); await checkPreviewCursorZoom(page);
+ await page.locator('#prCancel').click(); await page.keyboard.press('Control+p'); await preview(page,1);
  await page.locator('#prPreviewNext').click();assert.notEqual(await preview(page,2),first,'page canvas actually changes');
  await page.locator('#prPreviewPage').fill('10');await page.locator('#prPreviewPage').press('Enter');await preview(page,10);
  assert.ok(await page.locator('#prPreviewNext').isDisabled());

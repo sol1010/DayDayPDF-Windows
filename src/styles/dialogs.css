@@ -232,7 +232,9 @@
 #prPrevLabel { flex-shrink: 0; text-align: center; color: var(--dim); font-size: 11px; padding: 0 14px 16px; }
 
 .prPreviewPanel { position: relative; }
-#prPrevBox { position: relative; }
+#prPrevBox { position: relative; overflow-anchor: none; }
+#prPrevBox.panReady { cursor: grab; user-select: none; }
+#prPrevBox.panDragging { cursor: grabbing; }
 #prPreviewStatus { position: absolute; inset: 0; display: grid; place-items: center; padding: 20px; text-align: center; color: var(--dim); font-size: 13px; pointer-events: none; }
 #prPreviewStatus[hidden] { display: none; }
 

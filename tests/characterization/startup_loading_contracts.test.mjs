@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 
 import { createStartupReveal, waitForStartupContentReady } from '../../src/core/startup-guard.js';
 
@@ -123,6 +124,20 @@ test('desktop launch holds the splash until a committed page survives two frames
   assert.equal(shown, 1);
 });
 
+test('a preview and a page that is still moving cannot release the splash', () => {
+  let frame, layout = null, shown = 0;
+  const request = createStartupReveal({
+    requestFrame: callback => { frame = callback; return 1; },
+    cancelFrame: () => {}, reveal: () => shown++,
+  });
+  request(() => layout);
+  frame(); frame();
+  layout = 'first-page:100:80:400:600'; frame();
+  layout = 'first-page:110:70:410:615'; frame();
+  assert.equal(shown, 0);
+  frame(); assert.equal(shown, 1);
+});
+
 test('an open error releases the splash even when the WebView is parked', () => {
   let shown = 0, canceled = 0;
   const reveal = createStartupReveal({
@@ -171,12 +186,60 @@ test('both native loading screens use the same product name as the editor splash
   const name = /const string ProductName = "([^"]+)"/.exec(host)?.[1];
   assert.ok(name);
   assert.equal(/<text\b[^>]*>([^<]+)<\/text>/.exec(svg)?.[1], name);
-  assert.match(xaml, /x:Key="LoadingWordmark"[^>]*>\s*<Setter Property="Text" Value="\{x:Static local:MainWindow\.ProductName\}"/);
+  assert.match(xaml, /x:Key="LoadingWordmark"[^>]*>\s*<Setter Property="AutomationProperties.Name" Value="\{x:Static local:MainWindow\.ProductName\}"/);
   for (const screen of ['LoadingOverlay', 'StartupLoadingOverlay']) {
     const start = xaml.indexOf('x:Name="' + screen + '"');
     assert.ok(start >= 0);
     const overlay = xaml.slice(start, xaml.indexOf('</Border>', start));
-    assert.match(overlay, /<TextBlock Style="\{StaticResource LoadingWordmark\}"/);
+    assert.match(overlay, /<local:LoadingWordmark Style="\{StaticResource LoadingWordmark\}"/);
     assert.doesNotMatch(overlay, /<Path\b/);
+  }
+});
+
+test('PC windows retain opaque theme backgrounds and offer the glass effect', async () => {
+  const host = await readFile(new URL('../../windows/PdfEditor.Preview/MainWindow.xaml.cs', import.meta.url), 'utf8');
+  const settings = await readFile(new URL('../../src/ui/editor/templates/dialogs.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(settings, /setTransparentMode|setTransparencyValue/);
+  assert.match(settings, /id="setGlassEffect"/);
+  assert.doesNotMatch(host, /_transparentMode|RefreshShellOpacity|window-shell-opacity/);
+  assert.match(host, /System\.Drawing\.Color\.FromArgb\(_loadingBackground\.R, _loadingBackground\.G, _loadingBackground\.B\)/);
+});
+
+test('the visible splash finishes its 100ms fade and a parked tab can finish immediately', async () => {
+  const source = await readFile(new URL('../../src/main.js', import.meta.url), 'utf8');
+  const bootstrap = source.slice(source.indexOf('const bootSplash'), source.indexOf('\ntry {'));
+  for (const hidden of [false, true]) {
+    const events = [], listeners = new Map();
+    let complete;
+    const finished = new Promise(resolve => { complete = resolve; });
+    const splash = {
+      animate(frames, options) {
+        assert.equal(options.duration, 100);
+        assert.deepEqual(Array.from(frames, frame => frame.opacity), [1, 0]);
+        return { finished, finish: complete };
+      },
+      remove() { events.push('removed'); },
+    };
+    const document = {
+      hidden, getElementById: () => splash, documentElement: { removeAttribute() {} },
+      addEventListener: (name, callback) => listeners.set(name, callback),
+      removeEventListener: name => listeners.delete(name),
+    };
+    const window = {
+      addEventListener: (name, callback) => listeners.set(name, callback),
+      dispatchEvent: event => events.push(event.type),
+      chrome: { webview: { postMessage: message => events.push(message.type) } },
+    };
+    runInNewContext(bootstrap, { window, document, Event, setTimeout, clearTimeout });
+    const done = listeners.get('pdf-editor-dismiss-boot-splash')();
+    if (!hidden) {
+      assert.deepEqual(events, ['presentation-fading']);
+      document.hidden = true;
+      listeners.get('visibilitychange')();
+    }
+    await done;
+    assert.deepEqual(events.slice(-3), ['removed', 'pdf-editor-ready', 'presentation-ready']);
+    assert.equal(events.includes('presentation-fading'), !hidden);
+    assert.equal(listeners.has('visibilitychange'), false);
   }
 });

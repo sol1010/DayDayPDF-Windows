@@ -35,6 +35,69 @@ export function createPrintDialogController({
   const visible = () => overlay.classList.contains('show');
   const fields = Object.values(preferenceFields).map(([id]) => id).concat('prCopies', 'prPrinter');
 
+  let drag = null, zoomTimer, zoomAnchor;
+  function allowPan() {
+    target.style.margin = box.clientHeight + 'px ' + box.clientWidth + 'px';
+  }
+  function endDrag() {
+    if (!drag) return;
+    const id = drag.id;
+    drag = null;
+    box.classList.remove('panDragging');
+    if (box.hasPointerCapture(id)) box.releasePointerCapture(id);
+  }
+  function releaseSpace() {
+    endDrag();
+    box.classList.remove('panReady');
+  }
+  function resetViewPosition() {
+    releaseSpace();
+    target.style.margin = '';
+    box.scrollTo(0, 0);
+  }
+
+  window.addEventListener('keydown', event => {
+    if (event.code !== 'Space' || !visible() || event.isComposing ||
+        event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    const control = event.target.closest?.('input, textarea, select, button, [contenteditable="true"]');
+    if (control && overlay.contains(control) &&
+        (control.matches('input, textarea, [contenteditable="true"]') || !box.matches(':hover'))) return;
+    event.preventDefault();
+    box.classList.add('panReady');
+  });
+  window.addEventListener('keyup', event => {
+    if (event.code === 'Space' && box.classList.contains('panReady')) {
+      event.preventDefault();
+      releaseSpace();
+    }
+  });
+  window.addEventListener('blur', releaseSpace);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) releaseSpace(); });
+
+  box.addEventListener('pointerdown', event => {
+    if (!box.classList.contains('panReady') || drag || event.button !== 0 ||
+        !event.isPrimary || event.pointerType === 'touch' || target.style.visibility !== 'visible') return;
+    event.preventDefault();
+    zoomAnchor = null;
+    box.focus({ preventScroll: true });
+    if (!target.style.margin) {
+      const before = target.getBoundingClientRect();
+      allowPan();
+      const after = target.getBoundingClientRect();
+      box.scrollBy(after.left - before.left, after.top - before.top);
+    }
+    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: box.scrollLeft, top: box.scrollTop };
+    box.setPointerCapture(event.pointerId);
+    box.classList.add('panDragging');
+  });
+  box.addEventListener('pointermove', event => {
+    if (drag?.id !== event.pointerId) return;
+    if (!(event.buttons & 1) || !visible()) { endDrag(); return; }
+    box.scrollTo(drag.left + drag.x - event.clientX, drag.top + drag.y - event.clientY);
+  });
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'])
+    box.addEventListener(type, event => { if (drag?.id === event.pointerId) endDrag(); });
+
   function read() {
     try { return normalizePrintPreferences(JSON.parse(readPreferences() || 'null'), paperChoices); }
     catch { return normalizePrintPreferences(null); }
@@ -62,7 +125,9 @@ export function createPrintDialogController({
     $('prPreviewSource').textContent = count ? String(indexes[position] + 1) : '—';
     $('prPreviewZoom').textContent = Math.round(zoom * 100) + '%';
   }
-  async function update() {
+  async function update(previewWidth) {
+    clearTimeout(zoomTimer);
+    if (!previewWidth) zoomAnchor = null;
     const currentRevision = ++revision, doc = getDocument();
     if (!visible()) return;
     const indexes = getIndexes();
@@ -71,15 +136,15 @@ export function createPrintDialogController({
     const originalSize = !!getPrinters && $('prPaper').value === 'auto';
     $('prOrient').disabled = originalSize;
     $('prInfo').textContent = indexes?.length ? indexes.length + ' ' + text('개 페이지 인쇄') : text('범위가 올바르지 않습니다');
-    target.style.visibility = 'hidden';
+    if (!previewWidth || !indexes?.length) target.style.visibility = 'hidden';
     const status = $('prPreviewStatus');
     status.textContent = text(indexes?.length ? '미리보기 준비 중…' : '범위가 올바르지 않습니다');
-    status.hidden = false;
+    status.hidden = target.style.visibility === 'visible';
     if (!indexes?.length) { box.setAttribute('aria-busy', 'false'); return; }
     box.setAttribute('aria-busy', 'true');
     const canvas = target.ownerDocument.createElement('canvas');
     try {
-      const size = await renderPreview({ pageIndex: indexes[position], orientation: originalSize ? 'auto' : $('prOrient').value, canvas, box, zoom });
+      const size = await renderPreview({ pageIndex: indexes[position], orientation: originalSize ? 'auto' : $('prOrient').value, canvas, box, zoom, previewWidth });
       if (currentRevision !== revision || doc !== getDocument() || !visible()) return;
       target.width = canvas.width; target.height = canvas.height;
       target.style.width = size.width + 'px'; target.style.height = size.height + 'px';
@@ -105,7 +170,7 @@ export function createPrintDialogController({
     $('prCustomRow').style.display = 'none';
     position = 0; zoom = 1;
     overlay.classList.add('show');
-    box.scrollTop = box.scrollLeft = 0;
+    resetViewPosition();
     void update();
     if (!getPrinters) return;
     $('prDesktopOptions').hidden = false;
@@ -147,7 +212,7 @@ export function createPrintDialogController({
     const count = getIndexes()?.length || 0;
     if (!count) return;
     position = Math.max(0, Math.min(count - 1, Math.trunc(next)));
-    box.scrollTop = box.scrollLeft = 0;
+    resetViewPosition();
     void update();
   }
   $('prPreviewPrev').addEventListener('click', () => move(position - 1));
@@ -172,8 +237,31 @@ export function createPrintDialogController({
   box.addEventListener('wheel', event => {
     if (!event.ctrlKey) return;
     event.preventDefault();
-    zoom = Math.min(4, Math.max(.4, zoom * (event.deltaY < 0 ? 1.2 : 1 / 1.2)));
-    void update();
+    if (!event.deltaY || target.style.visibility !== 'visible') return;
+    const next = Math.min(4, Math.max(.4, zoom * (event.deltaY < 0 ? 1.2 : 1 / 1.2)));
+    if (next === zoom) return;
+    const before = target.getBoundingClientRect();
+    if (!before.width || !before.height) return;
+    const { clientX: x, clientY: y } = event;
+    if (!zoomAnchor || zoomAnchor.x !== x || zoomAnchor.y !== y ||
+        Math.abs(before.left + zoomAnchor.fx * before.width - x) > 0.75 ||
+        Math.abs(before.top + zoomAnchor.fy * before.height - y) > 0.75) {
+      zoomAnchor = { x, y, fx: (x - before.left) / before.width, fy: (y - before.top) / before.height };
+    }
+    const { fx, fy } = zoomAnchor;
+    const factor = next / zoom;
+    zoom = next;
+    allowPan();
+    target.style.width = before.width * factor + 'px';
+    target.style.height = before.height * factor + 'px';
+    const after = target.getBoundingClientRect();
+    box.scrollBy(after.left + fx * after.width - x, after.top + fy * after.height - y);
+    if (drag) Object.assign(drag, { x, y, left: box.scrollLeft, top: box.scrollTop });
+    $('prPreviewZoom').textContent = Math.round(zoom * 100) + '%';
+    box.setAttribute('aria-busy', 'true');
+    ++revision;
+    clearTimeout(zoomTimer);
+    zoomTimer = setTimeout(() => update(after.width), 80);
   }, { passive: false });
   for (const id of fields) $(id)?.addEventListener('change', () => {
     if (id === 'prPrinter') $('prOk').disabled = !$('prPrinter').value;

@@ -1,5 +1,8 @@
 'use strict';
 async function maintainRecovery({ mode, ids = [], protect = [], before }) {
+  if (mode === 'startup-theme') {
+    return { theme: localStorage.getItem('pdfEditor.theme'), glass: localStorage.getItem('pdfEditor.glassEffect') !== '0' };
+  }
   const guid = /^[0-9a-f]{32}$/;
   if (!['inspect', 'legacy', 'retire', 'available'].includes(mode) || ![...ids, ...protect].every(id => guid.test(id))) throw Error('Invalid recovery request');
   const protectedIds = new Set(protect);

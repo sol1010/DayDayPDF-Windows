@@ -44,7 +44,9 @@ public sealed class TabSession : INotifyPropertyChanged
     public string? PendingOpenPath { get; internal set; }
     public string? TemporaryPrintPath { get; private set; }
     public bool IsTemporaryPrint => TemporaryPrintPath is not null;
+    internal bool IsAwaitingPresentation { get; set; } = true;
     public bool ViewReady { get; internal set; }
+    internal int PaintedThemeRevision { get; set; }
     internal TaskCompletionSource<bool>? StagedFrame { get; set; }
     internal TaskCompletionSource<bool>? BlankPresentation { get; set; }
     public bool DocumentSent { get; internal set; }
@@ -198,7 +200,9 @@ public sealed class TabSession : INotifyPropertyChanged
         StagedFrame = null;
         BlankPresentation?.TrySetResult(false);
         BlankPresentation = null;
+        IsAwaitingPresentation = true;
         ViewReady = false;
+        PaintedThemeRevision = 0;
         DocumentSent = false;
         IsUnloaded = true;
         if (controller is null) return;

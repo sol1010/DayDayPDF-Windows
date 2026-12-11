@@ -118,6 +118,12 @@ export function unrotatePrintableSheet(sheet, feedLandscape) {
     top: feedLandscape ? sheet.width - sheet.x - sheet.usableWidth : sheet.x };
 }
 
+export function printPreviewSamples(width, height, scale) {
+  const edgeLimit = Math.floor(6000 / Math.max(width, height));
+  const pixelLimit = Math.floor(Math.sqrt(6000000 / (width * height)));
+  return Math.max(1, Math.min(6, Math.ceil(4 / scale), edgeLimit, pixelLimit));
+}
+
 export function fitPrintContent(width, height, sheet) {
   const scale = Math.min(sheet.usableWidth / width, sheet.usableHeight / height);
   return { scale, x: sheet.x + (sheet.usableWidth - width * scale) / 2,

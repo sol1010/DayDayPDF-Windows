@@ -1,14 +1,14 @@
 export function createStartupReveal({ requestFrame, cancelFrame, reveal }) {
   let frame = null, finished = false;
-  return function requestReveal(isPainted) {
+  return function requestReveal(getPresentation) {
     if (finished) return;
     if (frame !== null) cancelFrame(frame);
-    let paintedLastFrame = false;
+    let previous = null;
     function check() {
-      if (isPainted) {
-        const painted = isPainted();
-        if (!painted || !paintedLastFrame) {
-          paintedLastFrame = painted;
+      if (getPresentation) {
+        const current = getPresentation();
+        if (!current || current !== previous) {
+          previous = current;
           frame = requestFrame(check);
           return;
         }
@@ -16,7 +16,7 @@ export function createStartupReveal({ requestFrame, cancelFrame, reveal }) {
       finished = true;
       reveal();
     }
-    if (isPainted) frame = requestFrame(check);
+    if (getPresentation) frame = requestFrame(check);
     else check();
   };
 }

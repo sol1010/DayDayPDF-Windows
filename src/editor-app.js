@@ -88,7 +88,7 @@ import { originalPrintBytes, copyOutputPages, embedResizedOutputPages, canvasIma
 import { createParallelPrintFeature } from './features/print-export/parallel-print.js';
 import { PRINT_RASTER_WORKER_SOURCE } from './workers/print-raster-worker.js?source';
 import { createPrintExportFeature } from './features/print-export/print-export.js';
-import { makePdfPrintCopy, fitPrintContent, unrotatePrintableSheet, withPrintTitle, printPaperSizes, printPaperSize, addPrintMediaRun, alignPrinterMedia, printBatches, submitPrintBatches, grayscaleCanvas } from './features/print-export/pdf-print-copy.js';
+import { makePdfPrintCopy, printPreviewSamples, fitPrintContent, unrotatePrintableSheet, withPrintTitle, printPaperSizes, printPaperSize, addPrintMediaRun, alignPrinterMedia, printBatches, submitPrintBatches, grayscaleCanvas } from './features/print-export/pdf-print-copy.js';
 import { createEditorSecurity } from './features/document-tools/editor-security.js';
 import { createSearchViewFeature } from './features/search-view/search-view.js';
 import { createOverlayEditorFeature } from './features/overlay-editor/overlay-editor.js';
@@ -411,9 +411,9 @@ let { theme, glassEffect } = readThemePreferences(settings);
 function applyTheme(notifyHost = true) {
   const effectiveTheme = applyThemePreferences(document.documentElement, { theme, glassEffect });
   if (notifyHost)
-    desktopHost.send({ type: 'themeChanged', apiVersion: 4, theme: effectiveTheme });
+    desktopHost.send({ type: 'themeChanged', apiVersion: 4, theme: effectiveTheme, glassEffect });
 }
-applyTheme();
+applyTheme(false);
 let keymap = JSON.parse(JSON.stringify(DEFAULT_KEYS));
 try {
   const s = settings.get('keymap');
@@ -1968,7 +1968,7 @@ async function openFiles(files, append) {
         });
         openingThumbs = null;
         if (target > 1) gotoPage(target, {restore: false});
-        if (reading?.canvas && reading.number === target) {
+        if (reading?.canvas && reading.number === target && openingPage === first.pages[0]) {
           const wrap = document.getElementById('pg' + (target - 1));
           if (wrap && !wrap.dataset.rendered) {
             reading.canvas.className = 'openingPreview openingReadCarry';
@@ -2809,11 +2809,6 @@ function drawShapeEl(m, t, W, H) {
     const boundsHeight = Math.max(1, Math.max(...ys) - boundsY);
     const bounds = `<rect class="connectorBoundsHit" x="${boundsX}" y="${boundsY}" width="${boundsWidth}" height="${boundsHeight}" fill="transparent"/><rect class="connectorBoundsOutline" x="${boundsX}" y="${boundsY}" width="${boundsWidth}" height="${boundsHeight}"/>`;
     m.innerHTML = `<svg width="100%" height="100%" overflow="visible">${bounds}<path class="connectorHit" d="${path}" fill="none" stroke="transparent" stroke-width="${hitWidth}" stroke-linejoin="round" stroke-linecap="round"/><path class="connectorVisual" d="${path}" fill="none" stroke="${t.stroke}" stroke-opacity="${sOp}" stroke-width="${strokeWidth}" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
-    m.querySelector('.connectorHit')?.addEventListener('mousedown', event => {
-      if (!event.shiftKey || event.ctrlKey || event.altKey || !toggleObjectMultiSelection(m._ctx?.k, t, m)) return;
-      event.preventDefault();
-      event.stopPropagation();
-    }, true);
   } else if (t.type === 'line' || t.type === 'arrow') {
     const g = objLineGeo(t, W, H);
     positionObjectMark(m, g.l, g.tp);
@@ -2839,12 +2834,6 @@ function drawShapeEl(m, t, W, H) {
       ? `<path class="connectorMarkerGuide" d="${markerGuide}" fill="none" stroke="transparent" marker-end="url(#${markerId})"/>` : '';
     const lineCap = t.type === 'line' && t.lineCap === 'square' ? 'square' : 'round';
     m.innerHTML = `<svg width="100%" height="100%" overflow="visible">${head ? '<defs>' + head + '</defs>' : ''}<path class="connectorHit" d="${fullPath}" fill="none" stroke="transparent" stroke-width="${hitWidth}" stroke-linejoin="round" stroke-linecap="${lineCap}"/>${endHit}<path class="connectorVisual" d="${bodyPath}" fill="none" stroke="${t.stroke}" stroke-opacity="${sOp}" stroke-width="${strokeWidth}" stroke-linejoin="round" stroke-linecap="${lineCap}"/>${marker}</svg>`;
-    m.querySelectorAll('.connectorHit, .connectorEndHit').forEach(hit =>
-      hit.addEventListener('mousedown', event => {
-        if (!event.shiftKey || event.ctrlKey || event.altKey || !toggleObjectMultiSelection(m._ctx?.k, t, m)) return;
-        event.preventDefault();
-        event.stopPropagation();
-      }, true));
   } else {
     positionObjectMark(m, t.fx * W, t.fy * H);
     m.style.width = (t.fw * W) + 'px'; m.style.height = (t.fh * H) + 'px';
@@ -2958,7 +2947,7 @@ function positionMarks(wrap, p) {
         m.style.justifyContent = t.valign === 'middle' ? 'center' : t.valign === 'bottom' ? 'flex-end' : 'flex-start';
       }
       applyObjRotation(m, t);
-      m.addEventListener('dblclick', ev => { ev.stopPropagation(); selectMark(k, t, m); startMarkEdit(m); });
+      m.addEventListener('dblclick', ev => { ev.stopPropagation(); if (ev.ctrlKey) return; selectMark(k, t, m); startMarkEdit(m); });
       m.addEventListener('keydown', ev => {
         ev.stopPropagation();
         if (ev.key === 'Escape') { ev.preventDefault(); commitMarkEdit(m); }
@@ -2968,6 +2957,7 @@ function positionMarks(wrap, p) {
       drawShapeEl(m, t, W, H);
       if (isConnectableShape(t)) m.addEventListener('dblclick', event => {
         event.preventDefault(); event.stopPropagation();
+        if (event.ctrlKey) return;
         selectMark(k, t, m);
         startShapeTextEdit(m);
       });
@@ -2979,9 +2969,30 @@ function positionMarks(wrap, p) {
           spacePan || ev.button !== 0) return;
       ev.stopPropagation(); ev.preventDefault();
       if (mixedOperationPending) return;
-      if (ev.shiftKey && !ev.ctrlKey && !ev.altKey && toggleObjectMultiSelection(k, t, m)) return;
+      if (ev.ctrlKey && !ev.altKey && !connectorPickMode) {
+        const pending = new AbortController();
+        const { signal } = pending;
+        const valid = () => m.isConnected && !mixedOperationPending && wrap === document.getElementById('pg' + k);
+        window.addEventListener('mousemove', next => {
+          if (!(next.buttons & 1) || !valid()) { pending.abort(); return; }
+          if (Math.hypot(next.clientX - ev.clientX, next.clientY - ev.clientY) < (next.altKey ? 1 : 3)) return;
+          pending.abort();
+          startMarkMove(ev, next);
+        }, { signal });
+        window.addEventListener('mouseup', next => {
+          if (next.button !== 0) return;
+          pending.abort();
+          if (valid()) toggleObjectMultiSelection(k, t, m);
+        }, { signal });
+        window.addEventListener('blur', () => pending.abort(), { signal });
+        window.addEventListener('keydown', key => { if (key.key === 'Escape') pending.abort(); }, { signal });
+        return;
+      }
+      startMarkMove(ev);
+    });
+    function startMarkMove(ev, firstMove) {
       if (hasMixedSelection() && selText.k === k && selectedObjectEntries().some(s => s.obj === t)) {
-        origMoveStart(ev);
+        origMoveStart(ev, firstMove);
         return;
       }
       const wasMember = multiSel.some(s => s.obj === t);
@@ -3143,7 +3154,8 @@ function positionMarks(wrap, p) {
       window.addEventListener('keydown', modifier, true);
       window.addEventListener('mousemove', mv);
       window.addEventListener('mouseup', up);
-    });
+      if (firstMove) mv(firstMove);
+    }
     bindMobileObjectMove(m, t, k, wrap);
     m.addEventListener('contextmenu', ev => {
       ev.preventDefault(); ev.stopPropagation();
@@ -4238,7 +4250,7 @@ viewer.addEventListener('click', e => {
     return;
   }
   if (regionMode) return;  
-  if (origMode || e.shiftKey || e.ctrlKey) {
+  if (origMode || e.ctrlKey) {
     if (!origSquelchClick && !e.target.closest('.origBox') && !e.target.closest('.origEdit')
         && !e.target.closest('.obj'))  
       origClickSelect(e, wrap, +wrap.dataset.k);
@@ -4483,7 +4495,6 @@ async function doFitPage(center = false) {
   const revision = viewFitRevision, doc = editorStore.activeDocument, mode = viewMode;
   const pagesToFit = [...editorStore.pages];
   const k = Math.min(editorStore.currentPage, pagesToFit.length - 1);
-  const availW = viewer.clientWidth - 24, availH = viewer.clientHeight - 52;
   let w, h, gap = 0;
   if (mode === 'double') {
     const base = k - (k % 2);
@@ -4498,6 +4509,7 @@ async function doFitPage(center = false) {
   }
   if (revision !== viewFitRevision || doc !== editorStore.activeDocument || mode !== viewMode) return;
   if (center && editorStore.currentPage !== k) return;
+  const availW = viewer.clientWidth - 24, availH = viewer.clientHeight - 52;
   setZoom(Math.min((availW - gap) / w, availH / h), !doc?.fitDone);
   editorStore.fitWidth = false;  
   if (center) {
@@ -4746,28 +4758,27 @@ function pendingObjectEdits() {
 }
 
 function toggleObjectMultiSelection(k, object, mark) {
-  if (mixedOperationPending) return true;
+  if (mixedOperationPending) return;
   if (origSels.length && origSels[0].k === k) {
     if (!selText || selText.k !== k) {
       selectMark(k, object, mark, true);
       syncMixedSelectionUi();
-      return true;
+      return;
     }
     if (selText.obj === object) {
       const rest = multiSel.map(s => s.obj);
       deselectText();
       if (rest.length) selectPastedObjectBundle(k, rest, 0, mark.parentElement, true);
       origSelect(k, [...origSels], true);
-      return true;
+      return;
     }
   }
-  if (!selText || selText.k !== k) return false;
+  if (!selText || selText.k !== k) { selectMark(k, object, mark); return; }
   if (selText.obj === object) {
     const remaining = multiSel.map(entry => entry.obj);
-    if (!remaining.length) return false;
     deselectText();
-    selectPastedObjectBundle(k, remaining, 0, mark.parentElement);
-    return true;
+    if (remaining.length) selectPastedObjectBundle(k, remaining, 0, mark.parentElement);
+    return;
   }
   const index = multiSel.findIndex(selection => selection.obj === object);
   if (index >= 0) {
@@ -4778,7 +4789,6 @@ function toggleObjectMultiSelection(k, object, mark) {
     mark.classList.add('sel');
   }
   refreshSelectedObjectHandles();
-  return true;
 }
 function refreshSelectedObjectHandles() {
   removeMultiSelectionBounds();
@@ -7190,7 +7200,7 @@ document.addEventListener('pointerdown', e => {
 document.addEventListener('mousedown', e => {
   if (!selText) return;
   if (e.target.closest('#fontPicker') || e.target.closest('.origBox,.obj,.objHandle,#btnMultiPick,#textBar,#shapeTextBar,#palettePop,#objMenu')) return;
-  if ((e.shiftKey || e.ctrlKey) && e.target.closest('.pageWrap')) return;
+  if (e.ctrlKey && e.target.closest('.pageWrap')) return;
   deselectText();
 }, true);
 
@@ -7953,7 +7963,7 @@ const printDialog = createPrintDialogController({
   hasSelection: () => editorStore.selectedPages.size > 0, isLocked: activeDocLocked,
   notify: toast, text: uiText,
   getPrinters: desktopViewMode ? () => { printSheetRequests.clear(); return desktopOutput.printers(); } : null,
-  renderPreview: async ({ pageIndex, orientation, canvas, box, zoom }) => {
+  renderPreview: async ({ pageIndex, orientation, canvas, box, zoom, previewWidth }) => {
     const [page] = await orientedList([pageIndex], orientation);
     const viewport = await getViewport(page, 1), style = getComputedStyle(box);
     const availableWidth = Math.max(1, box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight));
@@ -7974,14 +7984,21 @@ const printDialog = createPrintDialogController({
     }
     const sheetWidth = sheet.width, sheetHeight = sheet.height;
     const fit = fitPrintContent(viewport.width, viewport.height, sheet);
-    const scale = Math.min(availableWidth / sheetWidth, availableHeight / sheetHeight) * zoom;
+    const scale = previewWidth ? previewWidth / sheetWidth : Math.min(availableWidth / sheetWidth, availableHeight / sheetHeight) * zoom;
     const dpr = Math.min(2, window.devicePixelRatio || 1, 6000 / (Math.max(sheetWidth, sheetHeight) * scale));
-    const content = desktopViewMode && $('prPaper').value !== 'auto' ? document.createElement('canvas') : canvas;
+    const contentScale = scale * fit.scale;
+    const pixelScale = contentScale * dpr;
+    const widthPx = Math.max(1, Math.round(viewport.width * pixelScale));
+    const heightPx = Math.max(1, Math.round(viewport.height * pixelScale));
+    const samples = page.blank ? 1 : printPreviewSamples(widthPx, heightPx, pixelScale);
+    const content = fixed ? document.createElement('canvas') : canvas;
     try {
-      await displayPainter.paintPage(page, content, scale * fit.scale, dpr);
+      const options = samples > 1 ? { samples, pixelRatio: [
+        widthPx / (viewport.width * pixelScale), heightPx / (viewport.height * pixelScale),
+      ] } : undefined;
+      await displayPainter.paintPage(page, content, contentScale, dpr * samples, null, options);
       await outputOverlayRenderer.prepareImages(page);
       await drawOutputObjects(page, content, viewport.width);
-      if (desktopViewMode && $('prColor').value === 'mono') grayscaleCanvas(content);
       if (content !== canvas) {
         canvas.width = Math.max(1, Math.round(sheetWidth * scale * dpr));
         canvas.height = Math.max(1, Math.round(sheetHeight * scale * dpr));
@@ -7990,6 +8007,7 @@ const printDialog = createPrintDialogController({
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(content, fit.x * scale * dpr, fit.top * scale * dpr);
       }
+      if (desktopViewMode && $('prColor').value === 'mono') grayscaleCanvas(canvas);
       return { width: sheetWidth * scale, height: sheetHeight * scale };
     } finally { if (content !== canvas) content.width = content.height = 0; }
   },
@@ -9995,7 +10013,7 @@ function toggleMultiPick() {
   if (multiPickMode) toast('다중 선택 — 드래그로 오브젝트들을 묶어 선택하세요 (선택 후 자동 종료 · Esc 취소)');
 }
 viewer.addEventListener('mousedown', ev => {
-  const additive = ev.shiftKey && !origMode && !shapeDraft && !regionMode && !stampData && !textMode &&
+  const additive = ev.ctrlKey && !ev.altKey && !origMode && !shapeDraft && !regionMode && !stampData && !textMode &&
     !ev.target.closest('.obj,.objHandle,.origBox') && windowsAccess.current.canEditCurrentDocuments && !activeDocLocked();
   if ((!multiPickMode && !additive) || ev.button !== 0 || spacePan) return;
   const selectionDocument = editorStore.activeDocument;
@@ -11925,7 +11943,7 @@ async function origClickSelect(ev, wrap, k) {
   if (!origPageOk(p)) return;
   try {
     const hit = await origHitTest(k, ev.clientX, ev.clientY);
-    if (sequence === origPointerSequence && contextValid(ctx) && !mixedOperationPending) await origPickHit(k, hit, ev.shiftKey);
+    if (sequence === origPointerSequence && contextValid(ctx) && !mixedOperationPending) await origPickHit(k, hit, ev.ctrlKey);
   } catch (e) {
     console.error(e);
     toast('원본 인식 실패: ' + (e.message || e).toString().slice(0, 60), 3000);
@@ -12629,7 +12647,7 @@ function origDrop(wrap, lift, committed) {
   }
 }
 
-function origMoveStart(ev) {
+function origMoveStart(ev, firstMove) {
   if (mixedOperationPending || spacePan || ev.button !== 0 || !origSels.length || ev.target.classList.contains('oh')) return;
   ev.preventDefault(); ev.stopPropagation();
   const k = origSels[0].k, wrap = document.getElementById('pg' + k);
@@ -12713,13 +12731,13 @@ function origMoveStart(ev) {
       try {
         const om = origMode !== 'text' && overlayMarkAt(wrap, e2.clientX, e2.clientY);
         if (om) {
-          if (e2.shiftKey) toggleObjectMultiSelection(k,om._ctx.obj,om);
+          if (ev.ctrlKey || e2.ctrlKey) toggleObjectMultiSelection(k,om._ctx.obj,om);
           else if (!mixed || !selectedObjectEntries().some(s => s.obj === om._ctx.obj)) selectMark(k,om._ctx.obj,om);
           return;
         }
         const hit = await origHitTest(k, e2.clientX, e2.clientY);
         if (hit && contextValid(ctx)) {
-          if (e2.shiftKey) await origPickHit(k,hit,true);
+          if (ev.ctrlKey || e2.ctrlKey) await origPickHit(k,hit,true);
           else if (!origSels.some(s => s.isA ? s.a === hit.a && hit.isA : s.i === hit.i && !hit.isA))
             await origPickHit(k,hit,false);
         }
@@ -12765,6 +12783,7 @@ function origMoveStart(ev) {
   window.addEventListener('keydown', modifier, true);
   window.addEventListener('mousemove', mv);
   window.addEventListener('mouseup', up);
+  if (firstMove) mv(firstMove);
 }
 
 async function origDuplicate(k, idxs, ddx, ddy, rotateDeg, rotateCenter, group = null) {
@@ -13328,7 +13347,7 @@ viewer.addEventListener('mousedown', ev => {
 }, true);
 
 viewer.addEventListener('dblclick', async e => {
-  if (!origMode) return;
+  if (!origMode || e.ctrlKey) return;
   if (e.target.closest('.origEdit')) return;  
   if (e.target.closest('.obj')) return;       
   const wrap = e.target.closest('.pageWrap');
@@ -13569,10 +13588,13 @@ async function receiveDetachedDocument(token) {
   }
 }
 
-function hasPaintedStartupPage() {
+function startupPagePlacement() {
+  const doc = editorStore.activeDocument;
+  if (!doc?.fitDone) return null;
   const page = document.getElementById('pg' + editorStore.currentPage);
-  return !!(viewer.getElementsByClassName('firstRead')[0]?.dataset.painted ||
-    page?.dataset.rendered || page?.querySelector('.openingPreview'));
+  if (!page?.dataset.rendered && !page?.querySelector('.openingPreview')) return null;
+  const { x, y, width, height } = page.getBoundingClientRect();
+  return width && height ? [doc.id, editorStore.currentPage, x, y, width, height].join(':') : null;
 }
 
 function waitForStartupContentPaint() {
@@ -13972,13 +13994,16 @@ function handleDesktopHostCommand(message) {
   else if (message.cmd === 'update-state') showUpdateState(message);
   else if (message.cmd === 'set-access-policy') setWindowsAccessPolicy(message.policy || {});
   else if (message.cmd === 'set-theme' && ['dark', 'light', 'white'].includes(message.theme)) {
-    ({ theme, glassEffect } = readThemePreferences(settings));
+    theme = message.theme;
+    glassEffect = theme === 'white' ? readThemePreferences(settings).glassEffect : message.glassEffect;
     applyTheme(false);
     syncThemeOpts();
+    if (message.confirmFrame) requestAnimationFrame(() => requestAnimationFrame(() =>
+      desktopHost.send({ type: 'theme-frame-ready', apiVersion: 4, revision: message.revision })));
   }
   else if (message.cmd === 'dismiss-boot-splash') {
     const wait = !message.failed && (message.waitForPage || editorStore.pages.length > 0);
-    requestBootReveal(wait ? hasPaintedStartupPage : null);
+    requestBootReveal(wait ? startupPagePlacement : null);
   }
   else if (message.cmd === 'confirm-tab-frame') {
     requestAnimationFrame(() => requestAnimationFrame(() =>
@@ -14204,7 +14229,7 @@ const appLifecycleController = createAppLifecycleController(({ listen, cleanup }
   listen(window, 'storage', event => {
     if (!isThemeStorageEvent(event)) return;
     ({ theme, glassEffect } = readThemePreferences(settings));
-    applyTheme(); syncThemeOpts();
+    applyTheme(false); syncThemeOpts();
   });
   listen(window, 'wheel', handleGlobalCtrlWheel, { passive: false });
   listen(sidebar, 'mousedown', focusSidebar, true);

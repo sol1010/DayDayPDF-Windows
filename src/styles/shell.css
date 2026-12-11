@@ -1,23 +1,32 @@
    
+  html[data-booting] { background: var(--bg); }
+  #appBootSplash { --boot-ink: #fff; --boot-muted: #c7ccd3; --boot-track: #3c444e; }
+  :root:is([data-theme="light"], [data-theme="white"]) #appBootSplash {
+    --boot-ink: #1f2328; --boot-muted: #4f5963; --boot-track: #cdd3da;
+  }
   #appBootSplash {
     position: fixed; inset: 0; z-index: 10000; display: grid; place-items: center;
-    background: #121212; color: #fff; opacity: 1; visibility: visible;
+    background: var(--bg); color: var(--boot-ink); opacity: 1; visibility: visible;
   }
   .appBootBrand {
-    display: flex; flex-direction: column; align-items: center; width: min(310px, 54vw);
+    position: relative; display: grid; place-items: center; width: 100%; height: 100%;
     user-select: none;
   }
   .anfypdfLogo { filter: none !important; text-shadow: none !important; box-shadow: none !important; }
-  #appBootSplash .anfypdfLogo { display: block; width: 100%; height: auto; color: #fff; }
+  #appBootSplash .anfypdfLogo {
+    position: absolute; top: 50%; top: round(up, 50%, 1px); transform: translateY(-50%);
+    display: block; width: 310px; height: auto; color: inherit;
+  }
   .appBootProgress {
-    width: 168px; height: 3px; margin-top: 27px; overflow: hidden;
-    border-radius: 999px; background: #30343a; opacity: 0; visibility: hidden;
+    position: absolute; top: calc(50% + 49px); transform: translateY(-50%);
+    width: 168px; height: 3px; overflow: hidden;
+    border-radius: 999px; background: var(--boot-track); opacity: 0; visibility: hidden;
     transition: opacity .16s ease;
   }
   #appBootSplash.showProgress .appBootProgress { opacity: 1; visibility: visible; }
   #appBootSplash.loadFailed .appBootProgress { display: none; }
   .appBootProgress span {
-    display: block; width: 42%; height: 100%; border-radius: inherit; background: #f3f5f7;
+    display: block; width: 42%; height: 100%; border-radius: inherit; background: currentColor;
     animation: appBootProgress 1.05s cubic-bezier(.65,0,.35,1) infinite paused;
   }
   #appBootSplash.showProgress .appBootProgress span { animation-play-state: running; }
@@ -25,7 +34,7 @@
     0% { transform: translateX(-120%); }
     100% { transform: translateX(340%); }
   }
-  #appBootStatus { margin-top: 22px; color: #aeb4bd; font-size: 12.5px; }
+  #appBootStatus { position: absolute; top: calc(50% + 73px); transform: translateY(-50%); color: var(--boot-muted); font-size: 12.5px; }
   #appBootStatus:empty { display: none; }
   @media (prefers-reduced-motion: reduce) {
     .appBootProgress span { animation-duration: 2s; }

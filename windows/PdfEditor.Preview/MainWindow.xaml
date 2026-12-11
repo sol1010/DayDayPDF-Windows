@@ -12,7 +12,7 @@
         WindowStartupLocation="CenterScreen"
         WindowStyle="None"
         ResizeMode="CanResize"
-        Background="#121212"
+        Background="{DynamicResource LoadingBackgroundBrush}"
         AllowDrop="True"
         PreviewDragOver="OnWindowDragOver"
         PreviewDrop="OnWindowDrop"
@@ -26,12 +26,14 @@
     </shell:WindowChrome.WindowChrome>
 
     <Window.Resources>
-        <Style x:Key="LoadingWordmark" TargetType="TextBlock">
-            <Setter Property="Text" Value="{x:Static local:MainWindow.ProductName}" />
+        <SolidColorBrush x:Key="LoadingBackgroundBrush" Color="#171B22" />
+        <Style x:Key="LoadingWordmark" TargetType="{x:Type local:LoadingWordmark}">
+            <Setter Property="AutomationProperties.Name" Value="{x:Static local:MainWindow.ProductName}" />
             <Setter Property="FontFamily" Value="Segoe UI" />
             <Setter Property="FontWeight" Value="SemiBold" />
-            <Setter Property="FontSize" Value="81" />
-            <Setter Property="Foreground" Value="White" />
+            <Setter Property="Width" Value="310" />
+            <Setter Property="Height" Value="84.24" />
+            <Setter Property="Foreground" Value="{DynamicResource ChromeActiveTextBrush}" />
             <Setter Property="HorizontalAlignment" Value="Center" />
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
@@ -225,9 +227,9 @@
         </Style>
     </Window.Resources>
 
-    <Border BorderBrush="{DynamicResource ChromeWindowBorderBrush}"
+    <Border x:Name="ShellSurface" BorderBrush="{DynamicResource ChromeWindowBorderBrush}"
             BorderThickness="1"
-            Background="#121212">
+            Background="{DynamicResource LoadingBackgroundBrush}">
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition x:Name="NativeChromeRow" Height="37" />
@@ -462,60 +464,63 @@
             <Grid Grid.Row="1"
                   x:Name="ContentHost">
                 <Border x:Name="WebViewBoundsElement"
-                        Background="#121212" />
+                        Background="{DynamicResource LoadingBackgroundBrush}" />
 
                 <Border x:Name="LoadingOverlay"
                         Panel.ZIndex="20"
-                        Background="#121212">
-                    <StackPanel HorizontalAlignment="Center"
-                                VerticalAlignment="Center">
-                        <TextBlock Style="{StaticResource LoadingWordmark}" />
+                        Background="{DynamicResource LoadingBackgroundBrush}">
+                    <Grid>
+                        <local:LoadingWordmark Style="{StaticResource LoadingWordmark}" />
                         <ProgressBar x:Name="ContentLoadingProgress"
                                      Width="168"
                                      Height="3"
-                                     Margin="0,27,0,0"
-                                     Background="#30343A"
-                                     Foreground="#F3F5F7"
+                                     Margin="0,98,0,0"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center"
+                                     Background="{DynamicResource ChromeBorderBrush}"
+                                     Foreground="{DynamicResource ChromeActiveTextBrush}"
                                      BorderThickness="0"
                                      IsIndeterminate="True"
                                      Visibility="Collapsed" />
                         <TextBlock x:Name="LoadingStatusText"
-                                   Margin="0,22,0,0"
+                                   Margin="12,146,12,0"
+                                   VerticalAlignment="Center"
                                    HorizontalAlignment="Center"
-                                   Foreground="#AEB4BD"
+                                   Foreground="{DynamicResource ChromeTextBrush}"
                                    FontSize="12.5"
                                    Text="" />
-                    </StackPanel>
+                    </Grid>
                 </Border>
             </Grid>
 
             <Border x:Name="StartupLoadingOverlay"
-                    Grid.RowSpan="2"
+                    Grid.Row="1"
                     Panel.ZIndex="100"
-                    Background="#121212">
+                    Background="{DynamicResource LoadingBackgroundBrush}">
                 <Grid>
-                    <TextBlock Style="{StaticResource LoadingWordmark}" />
+                    <local:LoadingWordmark Style="{StaticResource LoadingWordmark}" />
                     <TextBlock x:Name="StartupStatusText" Margin="12,146,12,0"
                                HorizontalAlignment="Center" VerticalAlignment="Center"
-                               Foreground="#CDD2DA" FontSize="13" Text="편집기 시작 중…" />
+                               Foreground="{DynamicResource ChromeTextBrush}" FontSize="13" Text="편집기 시작 중…" />
                 </Grid>
             </Border>
             <ProgressBar x:Name="StartupLoadingProgress"
-                         Grid.RowSpan="2"
+                         Grid.Row="1"
                          Panel.ZIndex="101"
                          Width="168"
                          Height="3"
                          Margin="0,98,0,0"
                          HorizontalAlignment="Center"
                          VerticalAlignment="Center"
-                         Background="#30343A"
-                         Foreground="#F3F5F7"
+                         Background="{DynamicResource ChromeBorderBrush}"
+                         Foreground="{DynamicResource ChromeActiveTextBrush}"
                          BorderThickness="0"
                          IsIndeterminate="True"
                          Visibility="Collapsed" />
+            <Border x:Name="LoadingCaption" Grid.Row="0" Panel.ZIndex="1001"
+                    Background="{DynamicResource LoadingBackgroundBrush}" />
             <Button x:Name="StartupLoadingCloseButton"
                     Grid.RowSpan="2"
-                    Panel.ZIndex="102"
+                    Panel.ZIndex="1002"
                     HorizontalAlignment="Right"
                     VerticalAlignment="Top"
                     Content="&#xE8BB;"

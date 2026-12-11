@@ -294,8 +294,8 @@ async function run() {
     await page.keyboard.press('Control+z');await colorsAtOverlaps([0,0]);
     await page.keyboard.press('Control+y');await colorsAtOverlaps([2,1]);
     await page.mouse.click(...await point(75,85));await page.locator('#pg0 .origBox').waitFor();
-    await page.keyboard.down('Shift');
-    try{await page.mouse.click(...await point(245,115));}finally{await page.keyboard.up('Shift');}
+    await page.keyboard.down('Control');
+    try{await page.mouse.click(...await point(245,115));}finally{await page.keyboard.up('Control');}
     await page.waitForFunction(()=>document.querySelectorAll('#pg0 .origBox').length===2);
     await order('front',245,115,2);await colorsAtOverlaps([2,2]);
     const groupedSave=Buffer.from(await page.evaluate(async()=>Array.from(await groupCheck.save())));

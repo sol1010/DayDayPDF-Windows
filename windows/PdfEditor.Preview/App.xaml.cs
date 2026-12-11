@@ -9,7 +9,7 @@ public partial class App : Application
     internal DesktopUpdates? Updates { get; private set; }
     private bool _sessionEnding;
 
-    protected override void OnStartup(StartupEventArgs e)
+    protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
 
@@ -31,6 +31,7 @@ public partial class App : Application
             return;
         }
 
+        await StartupTheme.RestoreAsync();
         SpreadsheetClipboard.CleanAtStartup();
         IReadOnlyList<DesktopRecoveryTab> recoveryTabs =
             DesktopRecoveryStore.LoadTabs()

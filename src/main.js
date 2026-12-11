@@ -5,10 +5,20 @@ const bootStatus = document.getElementById('appBootStatus');
 const editorMode = 'desktop-view';
 const bootProgressTimer = setTimeout(() => bootSplash?.classList.add('showProgress'), 2000);
 
-function finishBootSplash() {
+async function finishBootSplash() {
   clearTimeout(bootProgressTimer);
-  bootSplash?.remove();
   document.documentElement.removeAttribute('data-booting');
+  if (bootSplash && !document.hidden) {
+    const duration = 100;
+    const fade = bootSplash.animate([{ opacity: 1 }, { opacity: 0 }], { duration, fill: 'forwards' });
+    window.chrome?.webview?.postMessage({ type: 'presentation-fading', apiVersion: 4, duration });
+    const finishWhenHidden = () => { if (document.hidden) fade.finish(); };
+    document.addEventListener('visibilitychange', finishWhenHidden);
+    try { await fade.finished; }
+    catch (error) { if (error.name !== 'AbortError') console.warn(error); }
+    finally { document.removeEventListener('visibilitychange', finishWhenHidden); }
+  }
+  bootSplash?.remove();
   window.dispatchEvent(new Event('pdf-editor-ready'));
   window.chrome?.webview?.postMessage({ type: 'presentation-ready', apiVersion: 4 });
 }

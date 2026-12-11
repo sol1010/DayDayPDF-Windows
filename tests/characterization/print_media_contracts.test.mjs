@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import pdfLib from 'pdf-lib';
-import { fitPrintContent, unrotatePrintableSheet, printFeedRuns, printBatches, submitPrintBatches, addPrintMediaRun, alignPrinterMedia, makePdfPrintCopy, withPrintTitle, printPaperSize, printPaperSizes } from '../../src/features/print-export/pdf-print-copy.js';
+import { printPreviewSamples, fitPrintContent, unrotatePrintableSheet, printFeedRuns, printBatches, submitPrintBatches, addPrintMediaRun, alignPrinterMedia, makePdfPrintCopy, withPrintTitle, printPaperSize, printPaperSizes } from '../../src/features/print-export/pdf-print-copy.js';
 import { normalizePrintPreferences } from '../../src/ui/editor/print-dialog-controller.js';
 
 test('printable media and saved selections use the same physical dimensions', () => {
@@ -137,4 +137,14 @@ test('physical printers keep one feed direction across standard and custom sheet
   const singleBytes = await single.save();
   assert.equal((await alignPrinterMedia(pdfLib, singleBytes, runs.slice(0, 1))).bytes, singleBytes);
   await assert.rejects(alignPrinterMedia(pdfLib, bytes, runs, AbortSignal.abort()), { name: 'AbortError' });
+});
+
+test('print preview resolves subpixel strokes within a bounded backing canvas', () => {
+  assert.equal(printPreviewSamples(484, 685, .813), 4);
+  assert.equal(printPreviewSamples(484, 685, 5), 1);
+  for (const [width,height,scale] of [[155,220,.26],[1500,2100,2.5],[2500,100,.2]]) {
+    const samples = printPreviewSamples(width,height,scale);
+    assert.ok(Number.isInteger(samples) && samples >= 1 && samples <= 6);
+    assert.ok(width * height * samples ** 2 <= 6000000 && Math.max(width,height) * samples <= 6000);
+  }
 });

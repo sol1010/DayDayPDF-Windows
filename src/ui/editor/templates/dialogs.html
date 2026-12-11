@@ -335,7 +335,7 @@
       <div class="btns"><button class="btn" id="prCancel">취소</button><button class="btn primary" id="prOk">인쇄</button></div>
     </div>
     <div class="prPreviewPanel">
-      <div id="prPrevBox" title="Ctrl+휠로 확대/축소"><canvas id="prPreview"></canvas><div id="prPreviewStatus" role="status" hidden></div></div>
+      <div id="prPrevBox" tabindex="-1" title="Ctrl+휠로 확대/축소 · 스페이스바+드래그로 이동"><canvas id="prPreview"></canvas><div id="prPreviewStatus" role="status" hidden></div></div>
       <div id="prPreviewNav" class="prPreviewNav pageNavigator" role="group" aria-label="미리보기 페이지 이동">
         <button type="button" class="btn pageNavButton" id="prPreviewPrev" title="이전 페이지" aria-label="이전 페이지"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg></button>
         <div class="prPreviewCounter pageNavCounter"><input class="pageNavInput" id="prPreviewPage" type="number" min="1" step="1" value="1" inputmode="numeric" aria-label="인쇄 범위 내 미리보기 순서"><span aria-hidden="true">/</span><span class="pageNavTotal" id="prPreviewTotal">1</span></div>

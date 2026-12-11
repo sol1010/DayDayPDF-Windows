@@ -100,7 +100,7 @@ async function checkPrecision(page, items) {
  await page.evaluate(list => gestureQA.reset(list), items);
  const marks = page.locator('#pg0 > .obj');
  await page.mouse.click(...await center(marks.nth(0)));
- await page.keyboard.down('Shift'); await page.mouse.click(...await center(marks.nth(1))); await page.keyboard.up('Shift');
+ await page.keyboard.down('Control'); await page.mouse.click(...await center(marks.nth(1))); await page.keyboard.up('Control');
  const [x, y] = await center(marks.nth(1));
  await page.mouse.move(x,y); await page.mouse.down();
  await page.mouse.move(x+12,y+5);
@@ -149,7 +149,7 @@ async function checkPrecision(page, items) {
  near((rect[1]-saved[1])*pageBox.height/500,.1);
  rect=await native();
  await page.evaluate(list=>gestureQA.reset(list),items); await page.evaluate(()=>gestureQA.prepNative());
- await page.keyboard.down('Shift'); await page.mouse.click(...await center(marks.nth(1))); await page.keyboard.up('Shift');
+ await page.keyboard.down('Control'); await page.mouse.click(...await center(marks.nth(1))); await page.keyboard.up('Control');
  assert.equal((await page.evaluate(()=>gestureQA.state())).selected,1);
  await page.keyboard.press('Alt+ArrowUp'); await page.waitForFunction(()=>!gestureQA.state().busy);
  const mixed=await objects();near((mixed[1].fy-second.fy)*pageBox.height,-.1);
@@ -203,18 +203,42 @@ async function checkPrecision(page, items) {
  async function draw(x,y,x2,y2){await p.mouse.move(...await pagePoint(x,y));await p.mouse.down();await p.mouse.move(...await pagePoint(x2,y2),{steps:8});await p.mouse.up();await p.evaluate(()=>gestureQA.settled());}
  const rect=(fx,fy,fw,fh,fill)=>({type:'rect',fx,fy,fw,fh,fill,strokeOn:false,sw:1});
  const items=[rect(.1,.15,.15,.15,'#cc3300'),rect(.43,.15,.15,.15,'#448800')];
+ const selected=()=>p.evaluate(()=>gestureQA.state().selected);
+ const reset=()=>p.evaluate(items=>gestureQA.reset(items),items);
+ await reset();
+ await p.keyboard.down('Control');
+ await clickAt(70,110);assert.equal(await selected(),1);
+ await clickAt(201,110);assert.equal(await selected(),2);
+ await clickAt(70,110);assert.equal(await selected(),1);
+ await clickAt(201,110);assert.equal(await selected(),0);
+ await clickAt(70,110);await clickAt(201,110);
+ const groupBefore=await p.evaluate(()=>gestureQA.objects());
+ await draw(201,110,233,130);
+ await p.keyboard.up('Control');
+ const groupAfter=await p.evaluate(()=>gestureQA.objects());
+ assert.equal(groupAfter.length,4);assert.equal(await selected(),2);
+ for (let i=0;i<2;i++) {
+   assert.equal(groupAfter[i].fx,groupBefore[i].fx); assert.equal(groupAfter[i].fy,groupBefore[i].fy);
+   assert.ok(groupAfter[i+2].fx>groupAfter[i].fx && groupAfter[i+2].fy>groupAfter[i].fy);
+ }
+ await reset();await clickAt(70,110);await p.keyboard.down('Shift');await clickAt(201,110);await p.keyboard.up('Shift');
+ assert.equal(await selected(),1);
+ await p.keyboard.down('Control');await draw(70,110,95,135);await p.keyboard.up('Control');
+ assert.equal((await p.evaluate(()=>gestureQA.objects())).length,3);assert.equal(await selected(),1);
+ await reset();
+ console.log('PASS Ctrl-click toggle including last object, pre-held Ctrl group and single drag copies, Shift-click');
  const repeatPage=await tab('repeated-moves.pdf');await checkRepeatedGroupMoves(repeatPage);await repeatPage.close();
  const precisionPage=await tab('precision.pdf'); await checkSubpixelPainting(precisionPage); await checkPrecision(precisionPage,items); await precisionPage.close();
  await p.evaluate(items=>gestureQA.reset(items),items);
  await p.keyboard.press('r');assert.equal((await p.evaluate(()=>gestureQA.state())).shape,'rect');await p.keyboard.press('r');assert.equal((await p.evaluate(()=>gestureQA.state())).shape,null);
- await clickAt(70,110);await p.keyboard.down('Shift');await clickAt(201,110);await p.keyboard.up('Shift');assert.equal((await p.evaluate(()=>gestureQA.state())).selected,2);
+ await clickAt(70,110);await p.keyboard.down('Control');await clickAt(201,110);await p.keyboard.up('Control');assert.equal((await p.evaluate(()=>gestureQA.state())).selected,2);
  const before=await p.evaluate(()=>gestureQA.state());
  await p.mouse.move(...await pagePoint(201,110));await p.mouse.down();await p.mouse.move(...await pagePoint(217,121),{steps:3});
  await p.keyboard.down('Control');await p.mouse.move(...await pagePoint(234,132),{steps:3});
  await p.mouse.up();await p.keyboard.up('Control');
  const moved=await p.evaluate(()=>gestureQA.objects());assert.equal(moved.length,4);assert.equal(moved[0].fx,.1);assert.equal(moved[1].fx,.43);assert.ok(moved[2].fx>.16&&moved[3].fx>.49);
  assert.equal((await p.evaluate(()=>gestureQA.state())).selected,2);await p.evaluate(()=>gestureQA.undo());assert.equal((await p.evaluate(()=>gestureQA.objects())).length,2);
- console.log('PASS toggled R, Shift group, late Ctrl duplicate, relative offsets, one-step undo');
+ console.log('PASS toggled R, Ctrl group, late Ctrl duplicate, relative offsets, one-step undo');
  await p.evaluate(items=>gestureQA.reset(items),items);await clickAt(70,110);const handle=p.locator('.obj.sel .objHandle.rotate').first(),h=await handle.boundingBox();assert.ok(h);
  await p.mouse.move(h.x+h.width/2,h.y+h.height/2);await p.keyboard.down('Alt');await p.mouse.down();await p.mouse.move(h.x+h.width/2+8,h.y+h.height/2,{steps:4});await p.mouse.up();await p.keyboard.up('Alt');
  const angle=(await p.evaluate(()=>gestureQA.objects()))[0].rot||0;assert.ok(angle>.01&&angle<1,'fine angle '+angle);console.log('PASS fine rotation',angle);
@@ -236,7 +260,7 @@ async function checkPrecision(page, items) {
  await p.waitForFunction(()=>!gestureQA.state().busy);
  await p.evaluate(items=>gestureQA.reset(items),items);await p.evaluate(()=>gestureQA.prepNative());
  const hitAt=async(x,y)=>p.evaluate(([x,y])=>document.elementsFromPoint(x,y).slice(0,5).map(e=>[e.tagName,e.className?.baseVal||e.className,e.id]),await pagePoint(x,y));
- await p.keyboard.down('Shift');await clickAt(201,110);await p.keyboard.up('Shift');
+ await p.keyboard.down('Control');await clickAt(201,110);await p.keyboard.up('Control');
  assert.equal((await p.evaluate(()=>gestureQA.state())).native,1);
  await p.mouse.move(...await pagePoint(201,110));await p.mouse.down();await p.mouse.move(...await pagePoint(212,116));await p.keyboard.down('Control');
  await p.mouse.move(...await pagePoint(224,127));await p.mouse.up();await p.keyboard.up('Control');

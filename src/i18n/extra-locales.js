@@ -727,10 +727,10 @@ export const EXTRA_TRANSLATIONS = {
     "Ví dụ: 1-3, 5, 7",
     "示例：1-3, 5, 7"
   ],
-  "Ctrl+wheel to zoom": [
-    "Ctrl＋ホイールで拡大・縮小",
-    "Ctrl + con lăn để thu phóng",
-    "Ctrl+滚轮缩放"
+  "Ctrl+wheel to zoom · Space+drag to pan": [
+    "Ctrl＋ホイールで拡大・縮小、スペース＋ドラッグで移動",
+    "Ctrl+con lăn để thu phóng · Giữ phím cách và kéo để di chuyển",
+    "Ctrl+滚轮缩放，按住空格键拖动平移"
   ],
   "Height": [
     "高さ",

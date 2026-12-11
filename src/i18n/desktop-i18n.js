@@ -252,7 +252,7 @@ const EXACT = new Map(Object.entries({
   '확대': 'Zoom in',
   '설정 분류': 'Settings categories',
   '예: 1-3, 5, 7': 'Example: 1-3, 5, 7',
-  'Ctrl+휠로 확대/축소': 'Ctrl+wheel to zoom',
+  'Ctrl+휠로 확대/축소 · 스페이스바+드래그로 이동': 'Ctrl+wheel to zoom · Space+drag to pan',
   '너비': 'Width',
   '높이': 'Height',
   '를 확인하세요.': '.',

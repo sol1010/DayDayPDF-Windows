@@ -110,6 +110,10 @@ public partial class MainWindow : Window
     private CoreWebView2Environment? _environment;
     private HwndSource? _hwndSource;
     private IntPtr _contentHostHandle;
+    private static int _themeRevision;
+    private IntPtr _themeCoverHost;
+    private TabSession? _themeCoverTab;
+    private readonly DispatcherTimer _themeCoverTimeout = new() { Interval = TimeSpan.FromSeconds(1) };
     private TabSession? _activeSession;
     private IReadOnlyList<TabSession>? _tearOffDockCandidates;
     private TabSession? _tearOffDockPrimary;
@@ -133,7 +137,10 @@ public partial class MainWindow : Window
     private bool _controllerBoundsUpdatePending;
     private bool _liveDockQueued;
     private bool _startupOverlayDismissed;
+    private Color _loadingBackground;
     private string _editorTheme = "dark";
+    private System.Drawing.Color ControllerBackground =>
+        System.Drawing.Color.FromArgb(_loadingBackground.R, _loadingBackground.G, _loadingBackground.B);
 
     public ObservableCollection<TabSession> NativeTabs { get; } = new();
     internal IntPtr Handle { get; private set; }
@@ -184,6 +191,7 @@ public partial class MainWindow : Window
         _onlineLease.Changed += OnOnlineLeaseChanged;
         _onlineLeaseTimer.Tick += (_, _) => _onlineLease.Tick();
         _idleTimer.Tick += OnIdleTimerTick;
+        _themeCoverTimeout.Tick += (_, _) => EndThemeCover();
         _startupProgressTimer.Tick += (_, _) =>
         {
             _startupProgressTimer.Stop();
@@ -229,12 +237,10 @@ public partial class MainWindow : Window
         Handle = new WindowInteropHelper(this).Handle;
         _hwndSource = HwndSource.FromHwnd(Handle);
         _hwndSource?.AddHook(WindowProc);
-        if (_hwndSource?.CompositionTarget is { } target)
-            target.BackgroundColor = Color.FromRgb(18, 18, 18);
         SetWindowTransitionsDisabled(true);
         OpenWindows[Handle] = this;
         TabRegistry.RegisterWindow(Handle);
-        ApplyWindowsTitleBarTheme();
+        ApplyEditorTheme(StartupTheme.Current.Name);
     }
 
     private string _startupStage = "편집기 시작 중…";
@@ -288,7 +294,7 @@ public partial class MainWindow : Window
             LoadingOverlay.Visibility = Visibility.Collapsed;
             StartupLoadingOverlay.Visibility = Visibility.Collapsed;
             StartupLoadingProgress.Visibility = Visibility.Collapsed;
-            StartupLoadingCloseButton.Visibility = Visibility.Collapsed;
+            SetLoadingCaption(false);
             MessageBox.Show(this,
                 "Windows 편집기를 시작하지 못했습니다.\n\n" + error.Message,
                 ProductTitle, MessageBoxButton.OK, MessageBoxImage.Error);
@@ -335,7 +341,7 @@ public partial class MainWindow : Window
                 controller.Close();
                 return session;
             }
-            controller.DefaultBackgroundColor = System.Drawing.Color.FromArgb(255, 18, 18, 18);
+            controller.DefaultBackgroundColor = ControllerBackground;
             session.Controller = controller;
             session.IsUnloaded = false;
             stage = "Controller 표시 설정";
@@ -455,6 +461,7 @@ public partial class MainWindow : Window
     private void OnNavigationCompleted(TabSession session, CoreWebView2NavigationCompletedEventArgs e)
     {
         if (e.IsSuccess) return;
+        FinishLoadingCaption(session);
         if (session == _activeSession)
         {
             StopContentProgressDelay();
@@ -463,7 +470,6 @@ public partial class MainWindow : Window
             LoadingOverlay.Visibility = Visibility.Collapsed;
             StartupLoadingOverlay.Visibility = Visibility.Collapsed;
             StartupLoadingProgress.Visibility = Visibility.Collapsed;
-            StartupLoadingCloseButton.Visibility = Visibility.Collapsed;
             MessageBox.Show(this,
                 "내장 편집기 화면을 불러오지 못했습니다.\n\n" + e.WebErrorStatus,
                 ProductTitle, MessageBoxButton.OK, MessageBoxImage.Error);
@@ -478,6 +484,7 @@ public partial class MainWindow : Window
         session.CloseController();
         if (session.IsDirty || session.DocPath is null)
         {
+            FinishLoadingCaption(session);
             if (wasActive)
             {
                 LoadingOverlay.Visibility = Visibility.Visible;
@@ -588,12 +595,26 @@ public partial class MainWindow : Window
                 LoadingOverlay.Visibility = Visibility.Collapsed;
                 StartupLoadingOverlay.Visibility = Visibility.Collapsed;
                 StartupLoadingProgress.Visibility = Visibility.Collapsed;
-                StartupLoadingCloseButton.Visibility = Visibility.Collapsed;
+                SetLoadingCaption(false);
                 MessageBox.Show(this,
                     "편집기를 불러오지 못했습니다.\n\n" +
                     (GetString(root, "message") ?? "알 수 없는 오류"),
                     ProductTitle, MessageBoxButton.OK, MessageBoxImage.Error);
                 Close();
+                return;
+            }
+
+            if (type == "theme-frame-ready" && GetInt32(root, "apiVersion") == HostApiVersion)
+            {
+                if (session == _activeSession && GetInt32(root, "revision") == _themeRevision)
+                {
+                    session.PaintedThemeRevision = _themeRevision;
+                    if (_themeCoverHost != IntPtr.Zero)
+                    {
+                        _ = DwmFlush();
+                        EndThemeCover();
+                    }
+                }
                 return;
             }
 
@@ -603,8 +624,21 @@ public partial class MainWindow : Window
                 return;
             }
 
+            if (type == "presentation-fading" && GetInt32(root, "apiVersion") == HostApiVersion)
+            {
+                if (session == _activeSession && session.IsAwaitingPresentation)
+                {
+                    int duration = Math.Clamp(GetInt32(root, "duration"), 0, 1000);
+                    var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(duration));
+                    LoadingCaption.BeginAnimation(OpacityProperty, fade);
+                    StartupLoadingCloseButton.BeginAnimation(OpacityProperty, fade);
+                }
+                return;
+            }
+
             if (type == "presentation-ready" && GetInt32(root, "apiVersion") == HostApiVersion)
             {
+                FinishLoadingCaption(session);
                 session.BlankPresentation?.TrySetResult(true);
                 session.BlankPresentation = null;
                 return;
@@ -614,6 +648,7 @@ public partial class MainWindow : Window
             {
                 if (GetInt32(root, "apiVersion") != HostApiVersion) return;
                 session.ViewReady = true;
+                SendTabTheme(session);
                 if (((App)Application.Current).Updates is { } startupUpdates) SendHostCommand(session, startupUpdates.Snapshot);
                 SetSessionMemoryTarget(session, IsActive && session == _activeSession);
                 if (session.PendingOpenPath is null) _ = RefreshSaveTargetAsync(session);
@@ -623,8 +658,8 @@ public partial class MainWindow : Window
                     StopContentProgressDelay();
                     AttachController(session);
                     LoadingOverlay.Visibility = Visibility.Collapsed;
-                    SetContentHostVisible(true);
                     DismissStartupLoadingOverlay();
+                    SetContentHostVisible(true);
                 }
                 SendHostCommand(session, new { cmd = "dismiss-boot-splash", waitForPage = session.PendingOpenPath != null || session.DocPath != null || session.HasDocument });
                 SendWindowResizeState(session);
@@ -655,7 +690,10 @@ public partial class MainWindow : Window
                 if (GetInt32(root, "apiVersion") != HostApiVersion) return;
                 string? requestedTheme = GetString(root, "theme");
                 if (requestedTheme is "dark" or "light" or "white")
-                    ApplyEditorThemeAcrossWindows(requestedTheme);
+                {
+                    bool glass = root.TryGetProperty("glassEffect", out var effect) && effect.ValueKind == JsonValueKind.True;
+                    ApplyEditorThemeAcrossWindows(requestedTheme, glass);
+                }
                 return;
             }
 
@@ -1418,13 +1456,16 @@ public partial class MainWindow : Window
         foreach (TabSession tab in NativeTabs)
             tab.IsActive = tab == session;
         _activeSession = session;
+        if (previous != session || session.IsAwaitingPresentation != (LoadingCaption.Visibility == Visibility.Visible))
+            SetLoadingCaption(session.IsAwaitingPresentation);
         RefreshActivityStatus();
         PendingIdleFlush.Remove(session.Id);
         session.LastViewedTimestamp = Stopwatch.GetTimestamp();
         EnsureNativeTabVisible(session);
         session.Touch();
+        PrepareThemeSwitch(previous, session);
         AttachController(session);
-        if (previous is not null && previous != session) ParkController(previous);
+        if (previous is not null && previous != session && previous != _themeCoverTab) ParkController(previous);
         SetSessionMemoryTarget(session, IsActive);
         LoadingOverlay.Visibility = session.ViewReady ? Visibility.Collapsed : Visibility.Visible;
         LoadingStatusText.Text = session.RestoreFromAutosave ? "이전 탭 복원 중…"
@@ -1480,6 +1521,7 @@ public partial class MainWindow : Window
     private async Task LoadRestoredControllerAsync(TabSession session)
     {
         if (_environment is null || session.DocPath is null || session.Owner != this) return;
+        session.IsAwaitingPresentation = true;
         session.IsUnloaded = false;
         session.PendingOpenPath = null;
         session.DocumentSent = false;
@@ -1494,7 +1536,7 @@ public partial class MainWindow : Window
                 controller.Close();
                 return;
             }
-            controller.DefaultBackgroundColor = System.Drawing.Color.FromArgb(255, 18, 18, 18);
+            controller.DefaultBackgroundColor = ControllerBackground;
             session.Controller = controller;
             ParkController(session);
             owner.ConfigureWebView(session);
@@ -1504,6 +1546,7 @@ public partial class MainWindow : Window
         catch
         {
             session.CloseController();
+            FinishLoadingCaption(session);
             throw;
         }
     }
@@ -1570,7 +1613,7 @@ public partial class MainWindow : Window
 
     private async Task StageClosingTabReplacementAsync(TabSession current, TabSession next, long confirmedAt)
     {
-        if (!next.ViewReady || next.Controller is not { } controller || current.Controller is not { } visible) return;
+        if (_themeCoverHost != IntPtr.Zero || !next.ViewReady || next.Controller is not { } controller || current.Controller is not { } visible) return;
         IntPtr staging = CreateContentHost();
         var frame = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         next.StagedFrame = frame;
@@ -2591,7 +2634,7 @@ public partial class MainWindow : Window
         return host;
     }
 
-    private static IntPtr EnsureControllerParkingHostHandle()
+    internal static IntPtr EnsureControllerParkingHostHandle()
     {
         if (_controllerParkingHostHandle != IntPtr.Zero && IsWindow(_controllerParkingHostHandle))
             return _controllerParkingHostHandle;
@@ -2630,10 +2673,53 @@ public partial class MainWindow : Window
         controller.NotifyParentWindowPositionChanged();
     }
 
+    private void PrepareThemeSwitch(TabSession? previous, TabSession next)
+    {
+        if (_themeCoverHost != IntPtr.Zero)
+        {
+            if (next == _themeCoverTab && next.Controller?.ParentWindow == _themeCoverHost)
+            {
+                if (previous != next && previous?.Controller?.ParentWindow == _contentHostHandle) ParkController(previous);
+                (_contentHostHandle, _themeCoverHost) = (_themeCoverHost, _contentHostHandle);
+                _themeCoverTab = null;
+                EnableWindow(_contentHostHandle, true);
+                EndThemeCover();
+            }
+            else if (!next.ViewReady || next.PaintedThemeRevision == _themeRevision) EndThemeCover();
+            return;
+        }
+        if (next.PaintedThemeRevision == _themeRevision || !next.ViewReady || next.Controller is not { } incoming ||
+            previous == next || previous?.Controller is not { } outgoing || _contentHostHandle == IntPtr.Zero ||
+            outgoing.ParentWindow != _contentHostHandle || incoming.ParentWindow == _contentHostHandle) return;
+
+        IntPtr staging = CreateContentHost();
+        _themeCoverHost = _contentHostHandle;
+        _themeCoverTab = previous;
+        _contentHostHandle = staging;
+        PositionContentHost(staging, behind: true);
+        EnableWindow(_themeCoverHost, false);
+        _themeCoverTimeout.Start();
+    }
+
+    private void EndThemeCover()
+    {
+        _themeCoverTimeout.Stop();
+        if (_themeCoverHost == IntPtr.Zero) return;
+        if (_themeCoverTab is { Controller: { } controller } tab && controller.ParentWindow == _themeCoverHost)
+            ParkController(tab);
+        DestroyWindow(_themeCoverHost);
+        _themeCoverHost = IntPtr.Zero;
+        _themeCoverTab = null;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool EnableWindow(IntPtr hwnd, bool enable);
+
     private void AttachController(TabSession session)
     {
         if (session.Controller is not { } controller) return;
         EnsureContentHostHandle();
+        controller.DefaultBackgroundColor = ControllerBackground;
         if (controller.ParentWindow != _contentHostHandle)
         {
             controller.IsVisible = false;
@@ -2642,6 +2728,7 @@ public partial class MainWindow : Window
         UpdateControllerBounds(session);
         controller.NotifyParentWindowPositionChanged();
         controller.IsVisible = true;
+        if (session.ViewReady && session.PaintedThemeRevision != _themeRevision) SendTabTheme(session);
         SendWindowResizeState(session);
     }
 
@@ -2654,7 +2741,11 @@ public partial class MainWindow : Window
         _controllerParkingHostHandle = IntPtr.Zero;
     }
 
-    private void UpdateContentHostBounds() => PositionContentHost(_contentHostHandle, behind: false);
+    private void UpdateContentHostBounds()
+    {
+        PositionContentHost(_contentHostHandle, behind: false);
+        PositionContentHost(_themeCoverHost, behind: false);
+    }
 
     private void PositionContentHost(IntPtr host, bool behind)
     {
@@ -2677,7 +2768,9 @@ public partial class MainWindow : Window
 
     private void SetContentHostVisible(bool visible)
     {
-        if (_contentHostHandle != IntPtr.Zero) ShowWindow(_contentHostHandle, visible ? SwShow : SwHide);
+        if (!visible) EndThemeCover();
+        if (_contentHostHandle != IntPtr.Zero && _themeCoverHost == IntPtr.Zero)
+            ShowWindow(_contentHostHandle, visible ? SwShow : SwHide);
     }
 
     private void DismissStartupLoadingOverlay()
@@ -2687,9 +2780,23 @@ public partial class MainWindow : Window
         _startupProgressTimer.Stop();
         _startupReadyTimeoutTimer.Stop();
         StartupLoadingProgress.Visibility = Visibility.Collapsed;
-        StartupLoadingCloseButton.Visibility = Visibility.Collapsed;
+        StartupLoadingCloseButton.Visibility = LoadingCaption.Visibility;
         StartupLoadingOverlay.Visibility = Visibility.Collapsed;
         SetWindowTransitionsDisabled(false);
+    }
+
+    private void FinishLoadingCaption(TabSession session)
+    {
+        session.IsAwaitingPresentation = false;
+        if (session == _activeSession) SetLoadingCaption(false);
+    }
+
+    private void SetLoadingCaption(bool loading)
+    {
+        LoadingCaption.BeginAnimation(OpacityProperty, null);
+        StartupLoadingCloseButton.BeginAnimation(OpacityProperty, null);
+        LoadingCaption.Visibility = loading ? Visibility.Visible : Visibility.Collapsed;
+        if (_startupOverlayDismissed || !loading) StartupLoadingCloseButton.Visibility = LoadingCaption.Visibility;
     }
 
     private void BeginContentProgressDelay()
@@ -2895,6 +3002,7 @@ public partial class MainWindow : Window
 
     private void OnClosed(object? sender, EventArgs e)
     {
+        EndThemeCover();
         _startupProgressTimer.Stop();
         _startupReadyTimeoutTimer.Stop();
         _contentProgressTimer.Stop();
@@ -2932,9 +3040,9 @@ public partial class MainWindow : Window
     {
         switch (message)
         {
-            case WmCtlColorStatic when _contentHostHandle != IntPtr.Zero && lParam == _contentHostHandle:
-                _ = SetDCBrushColor(wParam, 0x00121212);
+            case WmCtlColorStatic when lParam != IntPtr.Zero && (lParam == _contentHostHandle || lParam == _themeCoverHost):
                 handled = true;
+                _ = SetDCBrushColor(wParam, (uint)(_loadingBackground.R | _loadingBackground.G << 8 | _loadingBackground.B << 16));
                 return GetStockObject(DcBrush);
             case WmGetMinMaxInfo:
                 ApplyMinMaxInfo(hwnd, lParam);
@@ -3184,14 +3292,25 @@ public partial class MainWindow : Window
         }
     }
 
-    private static void ApplyEditorThemeAcrossWindows(string theme)
+    private static void ApplyEditorThemeAcrossWindows(string theme, bool glass)
     {
+        var previous = StartupTheme.Current;
+        StartupTheme.Remember(theme, glass);
+        if (previous == StartupTheme.Current) return;
+        _themeRevision++;
         foreach (MainWindow window in OpenWindows.Values.ToArray())
         {
             window.ApplyEditorTheme(theme);
             foreach (TabSession tab in window.NativeTabs)
-                window.SendHostCommand(tab, new { cmd = "set-theme", theme });
+                window.SendTabTheme(tab);
         }
+    }
+
+    private void SendTabTheme(TabSession session)
+    {
+        var skin = StartupTheme.Current;
+        SendHostCommand(session, new { cmd = "set-theme", theme = skin.Name, glassEffect = skin.Glass,
+            revision = _themeRevision, confirmFrame = session == _activeSession });
     }
 
     private void ApplyEditorTheme(string theme)
@@ -3199,6 +3318,12 @@ public partial class MainWindow : Window
         bool white = theme == "white";
         bool light = white || theme == "light";
         _editorTheme = theme;
+        Color background = StartupTheme.Current.Background;
+        _loadingBackground = background;
+        Resources["LoadingBackgroundBrush"] = new SolidColorBrush(background);
+        if (_hwndSource?.CompositionTarget is { } target) target.BackgroundColor = background;
+        foreach (var tab in NativeTabs)
+            if (tab.Controller is { } controller) controller.DefaultBackgroundColor = ControllerBackground;
         Resources["ActiveTabIndicatorVisibility"] = white ? Visibility.Visible : Visibility.Collapsed;
         string Surface(string lightColor, string darkColor) => white ? "#FFFFFF" : light ? lightColor : darkColor;
         SetChromeBrush("ChromeBackgroundBrush", Surface("#E8EAED", "#1E2227"));
