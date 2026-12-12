@@ -67,6 +67,15 @@ internal static class DesktopRecoveryStore
         }
     }
 
+    public static void ForgetTab(Guid id)
+    {
+        lock (Sync)
+        {
+            if (ReadManifest() is { } manifest && manifest.Tabs.Any(tab => tab.Id == id))
+                WriteManifest(manifest with { Tabs = manifest.Tabs.Where(tab => tab.Id != id).ToArray() });
+        }
+    }
+
     public static void SetEnabled(bool enabled)
     {
         lock (Sync)

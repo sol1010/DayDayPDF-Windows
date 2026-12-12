@@ -3030,10 +3030,10 @@ export const EXTRA_TRANSLATIONS = {
     "Không thể tải bộ xử lý PDFium — hãy kiểm tra kết nối internet.",
     "无法加载 PDFium 引擎，请检查网络连接。"
   ],
-  "Ctrl+W, Ctrl+T, Ctrl+N, F11, and other browser-reserved shortcuts cannot be used.": [
-    "Ctrl+W、Ctrl+T、Ctrl+N、F11など、ブラウザーが使用するショートカットは設定できません。",
-    "Không thể dùng Ctrl+W, Ctrl+T, Ctrl+N, F11 và các phím tắt dành riêng cho trình duyệt.",
-    "不能使用 Ctrl+W、Ctrl+T、Ctrl+N、F11 等浏览器保留的快捷键。"
+  "Ctrl+T, Ctrl+N, F11, and other browser-reserved shortcuts cannot be used.": [
+    "Ctrl+T、Ctrl+N、F11など、ブラウザーが使用するショートカットは設定できません。",
+    "Không thể dùng Ctrl+T, Ctrl+N, F11 và các phím tắt dành riêng cho trình duyệt.",
+    "不能使用 Ctrl+T、Ctrl+N、F11 等浏览器保留的快捷键。"
   ],
   "Use Shift for a range or Ctrl for individual pages, then drag the thumbnails together.": [
     "Shiftで範囲選択、Ctrlで個別選択した後、サムネイルをまとめてドラッグします。",

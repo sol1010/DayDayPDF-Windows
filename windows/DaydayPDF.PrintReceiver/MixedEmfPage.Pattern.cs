@@ -132,7 +132,7 @@ internal sealed partial class MixedEmfPage
         double x0 = m[4] + Math.Floor((l - m[4]) / dx) * dx, y0 = m[5] + Math.Floor((t - m[5]) / dy) * dy;
         int nx = checked((int)Math.Ceiling((r - x0) / dx)), ny = checked((int)Math.Ceiling((b - y0) / dy));
         var dib = RepeatedBitmap(rgb, block);
-        Check((long)nx * ny <= (MaxPage - output.Length) / dib.Length);
+        Check((long)nx * ny <= (maxOutputBytes - output.Length) / dib.Length);
         for (int y = 0; y < ny; y++)
         {
             stop.ThrowIfCancellationRequested();

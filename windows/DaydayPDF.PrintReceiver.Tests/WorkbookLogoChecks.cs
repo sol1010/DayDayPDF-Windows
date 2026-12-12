@@ -45,7 +45,11 @@ internal static class WorkbookLogoChecks
             byte[] eof = new byte[20]; Set(eof, 0, 14); Set(eof, 4, 20); records.Add(eof);
             Set(records[0], 0, 1); Set(records[0], 4, 88); Set(records[0], 52, records.Count);
             var page = records.SelectMany(r => r).ToArray(); Set(page, 48, page.Length);
-            byte[] Restore(byte[] input) => Logos.Prepare(input, input.Length, new Pictures(() => file), new Images(), default);
+            byte[] Restore(byte[] input)
+            {
+                using var output = new MemoryStream();
+                return Logos.Rewrite(input, output, new Pictures(() => file), new Images(), default) ? output.ToArray() : input;
+            }
             var restored = Restore(page);
             if (BitConverter.ToInt32(restored, 52) != 3 || BitConverter.ToInt32(restored, 88) != 114 ||
                 BitConverter.ToInt32(restored, 88 + 32) != 64 || BitConverter.ToInt32(restored, 88 + 36) != 24 ||

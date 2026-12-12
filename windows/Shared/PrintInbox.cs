@@ -110,7 +110,7 @@ public static class PrintInbox
         catch (NotSupportedException) { return false; }
     }
 
-    private static bool HasSafeDirectory(string root)
+    internal static bool HasSafeDirectory(string root)
     {
         for (DirectoryInfo? directory = new(root); directory is not null; directory = directory.Parent)
             if (directory.Exists && directory.Attributes.HasFlag(FileAttributes.ReparsePoint)) return false;

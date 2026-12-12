@@ -820,7 +820,7 @@ const FRAGMENTS = Object.entries({
   '암호가 올바르지 않습니다': 'The password is incorrect',
   '메모리가 부족합니다': 'Not enough memory',
   '다시 시도해 주세요': 'Please try again',
-  'Ctrl+W · Ctrl+T · Ctrl+N · F11처럼 브라우저 권한이 더 강한 조합은 사용할 수 없습니다.': 'Ctrl+W, Ctrl+T, Ctrl+N, F11, and other browser-reserved shortcuts cannot be used.',
+  'Ctrl+T · Ctrl+N · F11처럼 브라우저 권한이 더 강한 조합은 사용할 수 없습니다.': 'Ctrl+T, Ctrl+N, F11, and other browser-reserved shortcuts cannot be used.',
   '창 모서리를 끌면 크기 조절': 'drag a window corner to resize',
   '영역/모서리 = 이동/크기': 'area/corner = move/resize',
   '화면 이동': 'pan view',

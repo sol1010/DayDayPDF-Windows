@@ -55,7 +55,7 @@ internal sealed class WindowsPdfReplay : IDisposable
     [DllImport("gdi32.dll")] private static extern int AbortDoc(IntPtr dc);
     [DllImport("gdi32.dll")] private static extern bool DeleteDC(IntPtr dc);
     [DllImport("gdi32.dll")] private static extern int GetDeviceCaps(IntPtr dc, int index);
-    [DllImport("gdi32.dll", SetLastError = true)] private static extern IntPtr SetEnhMetaFileBits(uint size, byte[] data);
+    [DllImport("gdi32.dll", SetLastError = true)] private static extern unsafe IntPtr SetEnhMetaFileBits(uint size, byte* data);
     [DllImport("gdi32.dll", SetLastError = true)] private static extern bool PlayEnhMetaFile(IntPtr dc, IntPtr emf, ref Rect rect);
     [DllImport("gdi32.dll")] private static extern bool DeleteEnhMetaFile(IntPtr emf);
 
@@ -114,13 +114,13 @@ internal sealed class WindowsPdfReplay : IDisposable
         finally { Marshal.FreeHGlobal(settings); ClosePrinter(handle); }
     }
 
-    private int Position(byte[] page, int frameOffset, int axis)
+    private int Position(ReadOnlySpan<byte> page, int frameOffset, int axis)
     {
-        int pixels = BitConverter.ToInt32(page, 72 + 4 * axis), mm = BitConverter.ToInt32(page, 80 + 4 * axis);
+        int pixels = BitConverter.ToInt32(page[(72 + 4 * axis)..]), mm = BitConverter.ToInt32(page[(80 + 4 * axis)..]);
         if (mm <= 0 || pixels <= 0) throw new InvalidDataException("페이지 기준 크기가 잘못되었습니다.");
-        int microns = BitConverter.ToInt32(page, 4) >= 108 && page.Length >= 108 ? BitConverter.ToInt32(page, 100 + 4 * axis) : 0;
+        int microns = BitConverter.ToInt32(page[4..]) >= 108 && page.Length >= 108 ? BitConverter.ToInt32(page[(100 + 4 * axis)..]) : 0;
         double referenceMm = microns > 0 && Math.Abs(microns / 1000d - mm) <= 1 ? microns / 1000d : mm;
-        double offset = BitConverter.ToInt32(page, frameOffset) * (double)pixels / (100 * referenceMm);
+        double offset = BitConverter.ToInt32(page[frameOffset..]) * (double)pixels / (100 * referenceMm);
         double origin = sourceCaps[6 + axis] + offset;
         int physical = sourceCaps[4 + axis], targetOffset = GetDeviceCaps(dc, 112 + axis);
         if (sheet is null && physical - sourceCaps[axis] <= 1 &&
@@ -175,16 +175,21 @@ internal sealed class WindowsPdfReplay : IDisposable
 
     internal void Page(Stream input, int length, byte[] mode, CancellationToken stop)
     {
-        if (input is not MemoryStream memory || !memory.TryGetBuffer(out var segment) ||
-            segment.Offset != 0 || segment.Count != length) throw new InvalidDataException();
-        byte[] page = MixedEmfPage.Prepare(segment.Array!, length, stop);
-        if (!ReferenceEquals(page, segment.Array)) length = page.Length;
-        if (pictures != null)
+        using var mixed = EmfPageBuffer.Create(length);
+        Stream source = EmfPageBuffer.WithBytes(input, bytes => MixedEmfPage.Rewrite(bytes, mixed, stop)) ? mixed : input;
+        using var restored = pictures == null ? null : EmfPageBuffer.Create(checked((int)source.Length));
+        if (restored != null && EmfPageBuffer.WithBytes(source, bytes => WorkbookLogoReplay.Rewrite(bytes, restored, pictures!, images, stop)))
+            source = restored;
+        EmfPageBuffer.WithBytes(source, bytes =>
         {
-            var restored = WorkbookLogoReplay.Prepare(page, length, pictures, images, stop);
-            if (!ReferenceEquals(restored, page)) { page = restored; length = restored.Length; }
-        }
-        images.Collect(page.AsSpan(0, length));
+            PlayPage(bytes, mode);
+            return true;
+        });
+    }
+
+    private unsafe void PlayPage(ReadOnlySpan<byte> page, byte[] mode)
+    {
+        images.Collect(page);
         SetPaper(mode);
         if (!active)
         {
@@ -196,7 +201,8 @@ internal sealed class WindowsPdfReplay : IDisposable
         }
         var frame = new Rect { Left = Position(page, 24, 0), Top = Position(page, 28, 1), Right = Position(page, 32, 0), Bottom = Position(page, 36, 1) };
         if (frame.Right <= frame.Left || frame.Bottom <= frame.Top) throw new InvalidDataException("인쇄 영역이 잘못되었습니다.");
-        var emf = SetEnhMetaFileBits((uint)length, page);
+        IntPtr emf;
+        fixed (byte* data = page) emf = SetEnhMetaFileBits((uint)page.Length, data);
         if (emf == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "Windows가 인쇄 메타파일을 열지 못했습니다.");
         try
         {

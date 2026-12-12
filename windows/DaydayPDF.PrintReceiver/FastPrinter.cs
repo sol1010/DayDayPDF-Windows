@@ -203,49 +203,53 @@ internal static class FastPrinter
         int header = reader.ReadInt32(); EmfPage.Require(header is >= 16 and <= 1048576);
         input.ReadExactly(new byte[header - 8]);
         int pages = 0; long pos = header, pageStart = -1;
-        byte[]? pending = null;
-        while (true)
+        Stream? pending = null;
+        try
         {
-            stop.ThrowIfCancellationRequested();
-            int first = input.ReadByte(); if (first < 0) break;
-            int type = first | (reader.ReadByte() << 8) | (reader.ReadByte() << 16) | (reader.ReadByte() << 24);
-            int n = reader.ReadInt32(); long start = pos; pos += 8L + n;
-            EmfPage.Require(n >= 0 && pos <= 8L * 1024 * 1024 * 1024);
-            switch (type)
+            while (true)
             {
-                case 12:
-                    EmfPage.Require(pageStart < 0 && n is >= 88 and <= 268435456 && ++pages <= 10000);
-                    pageStart = start;
-                    if (defer) { pending = GC.AllocateUninitializedArray<byte>(n); input.ReadExactly(pending); }
-                    else render(input, n, mode, stop);
-                    break;
-                case 3:
-                    EmfPage.Require(n is >= 166 and <= 131072);
-                    var next = new byte[n]; input.ReadExactly(next);
-                    if (!mode.AsSpan().SequenceEqual(next))
-                    {
-                        if (pageStart >= 0 && !defer && !ignoreModeChanges) throw new LatePageModeException();
-                        mode = next;
-                    }
-                    break;
-                case 15: case 16: case 17: case 18: case 19: case 21:
-                    EmfPage.Require(n == 8 && pageStart >= 0);
-                    long offset = reader.ReadInt64();
-                    EmfPage.Require(offset > 0 && offset <= start - pageStart);
-                    break;
-                case 13:
-                case 14:
-                    EmfPage.Require(n == 8 && pageStart >= 0 && reader.ReadInt64() == start - pageStart);
-                    if (pending != null)
-                    {
-                        using var page = new MemoryStream(pending, 0, pending.Length, false, true);
-                        render(page, pending.Length, mode, stop);
-                        pending = null;
-                    }
-                    pageStart = -1; break;
-                default: throw new InvalidDataException("지원하지 않는 인쇄 스풀 형식입니다.");
+                stop.ThrowIfCancellationRequested();
+                int first = input.ReadByte(); if (first < 0) break;
+                int type = first | (reader.ReadByte() << 8) | (reader.ReadByte() << 16) | (reader.ReadByte() << 24);
+                int n = reader.ReadInt32(); long start = pos; pos += 8L + n;
+                EmfPage.Require(n >= 0 && pos <= 8L * 1024 * 1024 * 1024);
+                switch (type)
+                {
+                    case 12:
+                        EmfPage.Require(pageStart < 0 && n >= 88 && ++pages <= 10000);
+                        pageStart = start;
+                        if (defer) pending = EmfPageBuffer.Read(input, n, stop);
+                        else render(input, n, mode, stop);
+                        break;
+                    case 3:
+                        EmfPage.Require(n is >= 166 and <= 131072);
+                        var next = new byte[n]; input.ReadExactly(next);
+                        if (!mode.AsSpan().SequenceEqual(next))
+                        {
+                            if (pageStart >= 0 && !defer && !ignoreModeChanges) throw new LatePageModeException();
+                            mode = next;
+                        }
+                        break;
+                    case 15: case 16: case 17: case 18: case 19: case 21:
+                        EmfPage.Require(n == 8 && pageStart >= 0);
+                        long offset = reader.ReadInt64();
+                        EmfPage.Require(offset > 0 && offset <= start - pageStart);
+                        break;
+                    case 13:
+                    case 14:
+                        EmfPage.Require(n == 8 && pageStart >= 0 && reader.ReadInt64() == start - pageStart);
+                        if (pending != null)
+                        {
+                            render(pending, checked((int)pending.Length), mode, stop);
+                            pending.Dispose();
+                            pending = null;
+                        }
+                        pageStart = -1; break;
+                    default: throw new InvalidDataException("지원하지 않는 인쇄 스풀 형식입니다.");
+                }
             }
         }
+        finally { pending?.Dispose(); }
         EmfPage.Require(pages > 0 && pageStart < 0 && (expected == 0 || expected == pages));
         return pages;
     }
@@ -352,6 +356,8 @@ internal static class FastPrinter
                     }
                     if (job.Preparing && (State(printer, job, owner) is not { Preparing: false } final ||
                         (final.Pages != 0 && final.Pages != converted))) throw new WaitForCompleteException();
+                    if (converted == 1 && Current(printer, job, owner))
+                        ZyxCadPlot.TryRestore(job.Title, job.Submitted, job.Mode, staging, path, stop);
                 }
                 if (!Current(printer, job, owner)) return;
                 PrintStaging.Publish(staging, path, stop);

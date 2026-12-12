@@ -22,19 +22,20 @@ internal static class WorkbookLogoReplay
         return true;
     }
 
-    internal static byte[] Prepare(byte[] input, int length, WorkbookPictures pictures, ReplayImages images, CancellationToken stop)
+    internal static bool Rewrite(ReadOnlySpan<byte> input, Stream output, WorkbookPictures pictures, ReplayImages images, CancellationToken stop)
     {
-        using var output = new MemoryStream();
+        int length = input.Length;
         int last = 0, removed = 0;
         for (int at = 0; at < length;)
         {
+            stop.ThrowIfCancellationRequested();
             int size = I(input, at + 4);
-            if (!ReadBand(input.AsSpan(at, size), out Band first)) { at += size; continue; }
+            if (!ReadBand(input.Slice(at, size), out Band first)) { at += size; continue; }
             int start = at, count = 0, left = first.X, right = left, previousY = first.Y, previousEnd = left;
             while (at < length)
             {
                 size = I(input, at + 4);
-                if (!ReadBand(input.AsSpan(at, size), out var b) || b.StepX != first.StepX || b.StepY != first.StepY ||
+                if (!ReadBand(input.Slice(at, size), out var b) || b.StepX != first.StepX || b.StepY != first.StepY ||
                     (b.X - first.X) % b.StepX != 0 || (b.Y != previousY && b.Y != previousY + b.StepY) ||
                     (b.Y == previousY && b.X < previousEnd)) break;
                 left = Math.Min(left, b.X); previousEnd = b.X + b.Width * b.StepX;
@@ -50,7 +51,7 @@ internal static class WorkbookLogoReplay
             var rgb = new byte[width * height * 3]; Array.Fill(rgb, (byte)255);
             for (int i = start; i < at; i += I(input, i + 4))
             {
-                ReadBand(input.AsSpan(i, I(input, i + 4)), out var b);
+                ReadBand(input.Slice(i, I(input, i + 4)), out var b);
                 int dst = 3 * (((b.Y - first.Y) / first.StepY) * width + (b.X - left) / first.StepX);
                 for (int x = 0, src = i + b.Bits; x < b.Width; x++, src += 3, dst += 3)
                 {
@@ -60,16 +61,17 @@ internal static class WorkbookLogoReplay
             var matches = candidates.Where(p => Matches(p, rgb, width, height, stop)).Take(2).ToArray();
             if (matches.Length != 1) continue;
             byte[] image = AlphaBlend(matches[0], left, first.Y, right - left, height * first.StepY);
-            if (output.Length + length - last - (at - start) + image.Length > 256L * 1024 * 1024) continue;
+            if (output.Length + length - last - (at - start) + image.Length > Math.Min(int.MaxValue, (long)length + 256 * 1024 * 1024)) continue;
             images.Remember(matches[0]);
-            output.Write(input, last, start - last); output.Write(image); last = at; removed += count - 1;
+            output.Write(input[last..start]); output.Write(image); last = at; removed += count - 1;
         }
-        if (last == 0) return input;
-        output.Write(input, last, length - last);
-        byte[] page = output.ToArray();
-        BitConverter.TryWriteBytes(page.AsSpan(48), page.Length);
-        BitConverter.TryWriteBytes(page.AsSpan(52), I(input, 52) - removed);
-        return page;
+        if (last == 0) return false;
+        output.Write(input[last..]);
+        output.Position = 48;
+        using var header = new BinaryWriter(output, System.Text.Encoding.UTF8, leaveOpen: true);
+        header.Write(checked((int)output.Length));
+        header.Write(I(input, 52) - removed);
+        return true;
     }
 
     internal static bool Matches(WorkbookLogo p, byte[] rgb, int w, int h, CancellationToken stop)

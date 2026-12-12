@@ -169,6 +169,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         Title = ProductTitle;
         SourceInitialized += OnSourceInitialized;
+        PreviewKeyDown += OnWindowPreviewKeyDown;
         Loaded += OnLoaded;
         Activated += (_, _) =>
         {
@@ -186,7 +187,7 @@ public partial class MainWindow : Window
         NativeTabs.CollectionChanged += (_, args) =>
         {
             if (args.Action != NotifyCollectionChangedAction.Move) QueueNativeTabWidthUpdate();
-            if (!_closing) SaveDesktopRecoveryManifest();
+            if (!_closing && !_initialRestorePending) SaveDesktopRecoveryManifest();
         };
         Closing += OnClosing;
         Closed += OnClosed;
@@ -265,13 +266,19 @@ public partial class MainWindow : Window
             EnsureContentHostHandle();
             EnsureControllerParkingHostHandle();
             _environment = await BrowserRuntime.GetEnvironmentAsync();
+            if (_closing) return;
             _initialized = true;
             _startupStage = _recoveryTabs.Count > 0 ? "이전 탭 복원 중…" : "편집 화면 여는 중…";
             RefreshActivityStatus();
             if (_recoveryTabs.Count > 0)
             {
                 _restoringDesktopTabs = true;
-                try { await RestoreDesktopTabsAsync(); _initialRestorePending = false; }
+                try
+                {
+                    await RestoreDesktopTabsAsync();
+                    if (_closing) return;
+                    _initialRestorePending = false;
+                }
                 finally { _restoringDesktopTabs = false; }
                 SaveDesktopRecoveryManifest();
             }
@@ -299,17 +306,16 @@ public partial class MainWindow : Window
         bool activate,
         bool pasteClipboardOnReady = false,
         string? titleOverride = null,
-        Guid? sessionId = null,
+        Guid? restoredTabId = null,
         bool restoreFromAutosave = false,
-        bool readWhileStarting = true,
-        TaskCompletionSource<bool>? blankPresentation = null)
+        bool readWhileStarting = true)
     {
         if (_environment is null) throw new InvalidOperationException("WebView2 환경이 준비되지 않았습니다.");
         string title = titleOverride ?? (path is null ? "새 문서" : Path.GetFileNameWithoutExtension(DaydayPDF.Printing.PrintInbox.DisplayName(path)));
-        var session = new TabSession(title, path, sessionId)
+        var session = new TabSession(title, path, restoreFromAutosave ? restoredTabId : null)
         {
             PendingOpenPath = restoreFromAutosave ? null : path,
-            BlankPresentation = blankPresentation,
+            RestoredTabId = restoredTabId,
             PasteClipboardOnReady = pasteClipboardOnReady,
             PendingClipboardTitle = titleOverride,
             RestoreFromAutosave = restoreFromAutosave,
@@ -395,16 +401,18 @@ public partial class MainWindow : Window
         TabSession? activate = null;
         foreach (DesktopRecoveryTab saved in tabs)
         {
+            if (_closing) return;
             bool recovery = !saved.ReopenFromFile && (available?.Contains(saved.Id.ToString("N")) ?? true);
             if (!recovery && !IsReadablePdf(saved.DocPath ?? "")) continue;
             TabSession session = await CreateTabAsync(
                 saved.DocPath,
                 activate: false,
                 titleOverride: saved.Title,
-                sessionId: recovery ? saved.Id : null,
+                restoredTabId: saved.Id,
                 restoreFromAutosave: recovery);
             if (session.Owner == this && (activate is null || saved.Active)) activate = session;
         }
+        if (_closing) return;
         if (activate?.Owner != this) activate = _activeSession ?? NativeTabs.FirstOrDefault();
         if (activate is not null)
         {
@@ -447,6 +455,15 @@ public partial class MainWindow : Window
         InstalledFonts.Attach(core, LocalAppHost);
         core.Settings.AreDevToolsEnabled = false;
         core.Settings.AreBrowserAcceleratorKeysEnabled = false;
+        session.Controller!.AcceleratorKeyPressed += (_, e) =>
+        {
+            if (e.KeyEventKind != CoreWebView2KeyEventKind.KeyDown || e.VirtualKey != 0x57 ||
+                Keyboard.Modifiers != ModifierKeys.Control || session.Owner is not { } owner ||
+                owner._activeSession != session || (session.ViewReady && !session.IsAwaitingPresentation)) return;
+            e.Handled = true;
+            if (e.PhysicalKeyStatus.WasKeyDown == 0)
+                owner.Dispatcher.BeginInvoke(() => { if (owner._activeSession == session) _ = owner.CloseTabAsync(session); });
+        };
         core.Settings.AreDefaultContextMenusEnabled = false;
         core.Settings.AreHostObjectsAllowed = false;
         core.Settings.IsBuiltInErrorPageEnabled = false;
@@ -619,8 +636,6 @@ public partial class MainWindow : Window
             if (type == "presentation-ready" && GetInt32(root, "apiVersion") == HostApiVersion)
             {
                 session.IsAwaitingPresentation = false;
-                session.BlankPresentation?.TrySetResult(true);
-                session.BlankPresentation = null;
                 return;
             }
 
@@ -978,9 +993,10 @@ public partial class MainWindow : Window
         _drainingLaunchRequests = true;
         try
         {
-            while (_pendingRequests.TryPeek(out LaunchRequest? request))
+            while (!_closing && _pendingRequests.TryPeek(out LaunchRequest? request))
             {
                 string[] valid = await ReadablePathsAsync(request.Files);
+                if (_closing) return;
                 if (valid.Length == 0)
                 {
                     _pendingRequests.Dequeue();
@@ -1062,6 +1078,7 @@ public partial class MainWindow : Window
         TabSession? first = null, existing = null;
         foreach (string path in valid)
         {
+            if (_closing) return;
             TabSession? duplicate = FindOpenSession(path);
             if (duplicate is not null)
             {
@@ -1451,6 +1468,7 @@ public partial class MainWindow : Window
         if (session.ViewReady) StopContentProgressDelay();
         else BeginContentProgressDelay();
         SetContentHostVisible(session.ViewReady);
+        if (!session.ViewReady && IsActive && previous != session) NativeTabsScroll.Focus();
         if (session.ViewReady)
         {
             DismissStartupLoadingOverlay();
@@ -1546,11 +1564,6 @@ public partial class MainWindow : Window
     private async Task CloseTabAsync(TabSession session)
     {
         if (!NativeTabs.Contains(session) || _windowCloseConfirmationPending || _closingTabs.Count != 0) return;
-        if (NativeTabs.Count == 1 && !session.ViewReady && session.DocPath is null && !session.IsRecoveryCopy && session.PendingOpenPath is null)
-        {
-            Close();
-            return;
-        }
         _closingTabs.Add(session.Id);
         try { await CloseTabCoreAsync(session); }
         finally { _closingTabs.Remove(session.Id); }
@@ -1559,18 +1572,9 @@ public partial class MainWindow : Window
     private async Task CloseTabCoreAsync(TabSession session)
     {
         if ((session.IsDirty || (session.IsRecoveryCopy && !session.ViewReady)) && !await ConfirmUnsavedChangesAsync(session)) return;
-        if (!NativeTabs.Contains(session)) return;
+        if (_closing || session.Owner != this) return;
         long confirmedAt = session.LastUsedTimestamp;
         bool loading = !session.ViewReady || session.IsAwaitingPresentation || session.IsReadingDocument || session.PendingOpenPath is not null;
-        if (NativeTabs.Count == 1 && !loading)
-        {
-            var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            TabSession blank = await CreateTabAsync(null, activate: false, blankPresentation: ready);
-            try { await ready.Task.WaitAsync(_startupReadyTimeoutTimer.Interval); }
-            catch (TimeoutException) { }
-            if (_closing || session.Owner != this || blank.Owner != this) return;
-            if (session.IsDirty && session.LastUsedTimestamp != confirmedAt) return;
-        }
         int index = NativeTabs.IndexOf(session);
         if (index < 0) return;
         if (NativeTabs.Count > 1 && (session == _activeSession || _activeSession is null))
@@ -1593,10 +1597,15 @@ public partial class MainWindow : Window
         foreach (var id in OutboundBuffers.Where(pair => pair.Value.Session == session).Select(pair => pair.Key).ToArray())
             ReleaseOutboundBuffer(id);
         ClosedRecoveryTabs.Record([session.Id]);
+        if (_initialRestorePending && session.RestoredTabId is Guid restoredId) DesktopRecoveryStore.ForgetTab(restoredId);
+        if (NativeTabs.Count == 0)
+        {
+            Close();
+            return;
+        }
         RefreshTitle();
         SaveDesktopRecoveryManifest();
         _ = DrainClosedRecoveryAsync();
-        if (NativeTabs.Count == 0 && !_closing) await CreateTabAsync(null, activate: true);
     }
 
     private async Task StageClosingTabReplacementAsync(TabSession current, TabSession next, long confirmedAt)
@@ -2292,6 +2301,15 @@ public partial class MainWindow : Window
         window._tearOffDockPrimary = primary;
         ReleaseCapture();
         SendMessage(window.Handle, WmNcLButtonDown, (IntPtr)HtCaption, MakeLParam(cursor.X, cursor.Y));
+    }
+
+    private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.W || Keyboard.Modifiers != ModifierKeys.Control || _activeSession is not { } tab) return;
+        e.Handled = true;
+        if (e.IsRepeat) return;
+        if (tab.ViewReady && !tab.IsAwaitingPresentation) SendHostCommand(tab, new { cmd = "close-tab-shortcut" });
+        else _ = CloseTabAsync(tab);
     }
 
     private void OnNativeTabCloseClick(object sender, RoutedEventArgs e)

@@ -394,7 +394,7 @@ const DEFAULT_KEYS = {
   redo:     { key: 'y',  ctrl: true,  alt: false, shift: false },
   rotL:     { key: '-',  ctrl: true,  alt: false, shift: false },
   rotR:     { key: '=',  ctrl: true,  alt: false, shift: false },
-  closeTab: { key: 'q',  ctrl: true,  alt: false, shift: false },  
+  closeTab: { key: 'w',  ctrl: true,  alt: false, shift: false },
   editMode:    { key: 'e', ctrl: false, alt: false, shift: false },
   editTextOnly: { key: 'e', ctrl: true, alt: false, shift: false },
   addText:     { key: 't', ctrl: false, alt: false, shift: false },
@@ -405,7 +405,7 @@ const DEFAULT_KEYS = {
   regionCopy:  { key: 'c', ctrl: false, alt: true,  shift: false },  
   multiPick:   { key: 'm', ctrl: false, alt: false, shift: false },  
 };
-const RESERVED_COMBOS = ['Ctrl+W', 'Ctrl+T', 'Ctrl+N', 'Ctrl+Shift+W', 'Ctrl+Shift+T',
+const RESERVED_COMBOS = ['Ctrl+T', 'Ctrl+N', 'Ctrl+Shift+W', 'Ctrl+Shift+T',
   'Ctrl+Shift+N', 'Ctrl+Shift+Q', 'Ctrl+F4', 'F11', 'Alt+F4'];
 
 let { theme, glassEffect } = readThemePreferences(settings);
@@ -421,11 +421,12 @@ try {
   if (s) {
     const stored = JSON.parse(s);
     for (const act of Object.keys(DEFAULT_KEYS)) if (stored[act]) keymap[act] = stored[act];
+    const close = keymap.closeTab;
+    if (!stored.closeTabVersion && close.key.toLowerCase() === 'q' && close.ctrl && !close.alt && !close.shift)
+      keymap.closeTab = { ...DEFAULT_KEYS.closeTab };
   }
   else { const old = settings.get('thumbsKey'); if (old) keymap.thumbs = JSON.parse(old); }
-  if (keymap.closeTab && keymap.closeTab.key === 'w' && !keymap.closeTab.shift &&
-      (keymap.closeTab.ctrl !== keymap.closeTab.alt))
-    keymap.closeTab = { key: 'q', ctrl: true, alt: false, shift: false };
+
   if (keymap.editMode && (keymap.editMode.alt || keymap.editMode.ctrl) && keymap.editMode.key === 'e')
     keymap.editMode = { key: 'e', ctrl: false, alt: false, shift: false };
 } catch {}
@@ -9816,8 +9817,14 @@ document.querySelectorAll('.keycap').forEach(inp => {
     e.preventDefault(); e.stopPropagation();
     if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
     if (e.key === 'Escape') { e.target.blur(); return; }
-    const combo = { key: e.key, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey };
-    if (RESERVED_COMBOS.includes(comboStr(combo))) {
+    const key = e.ctrlKey && e.code === 'KeyW' ? 'w' : e.key;
+    const combo = { key, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey };
+    const shortcut = comboStr(combo);
+    if (shortcut === 'Ctrl+W' && inp.dataset.act !== 'closeTab') {
+      toast('Ctrl+W · ' + uiText('탭 닫기'), 3200);
+      return;
+    }
+    if (RESERVED_COMBOS.includes(shortcut)) {
       toast('⚠ ' + comboStr(combo) + ' 은(는) 브라우저 전용 단축키라 사용할 수 없습니다', 3200);
       return;
     }
@@ -9841,7 +9848,7 @@ $('setSave').onclick = () => {
   const conflicts = updateKeyConflicts();
   if (conflicts.length) { switchSettingsPane('shortcuts'); toast('⚠ 표시된 중복 단축키를 먼저 변경하세요'); return; }
   keymap = pendingKeys;
-  settings.set('keymap', JSON.stringify(keymap));
+  settings.set('keymap', JSON.stringify({ ...keymap, closeTabVersion: 2 }));
   updateThumbsTooltip();
   updateBtnTitles();  
   $('setOverlay').classList.remove('show');
@@ -10733,7 +10740,17 @@ function handleTextStyleShortcut(e) {
   if (!e.repeat) button.click();
 }
 
+function closeTabFromControlW(repeat = false) {
+  if (comboStr(keymap.closeTab) !== 'Ctrl+W' || document.querySelector('.overlay.show, dialog[open]')) return false;
+  if (!repeat) desktopHost.send({ type: 'requestClose', apiVersion: 4 });
+  return true;
+}
+
 function handleEditorShortcut(e) {
+  if (desktopViewMode && !e.metaKey && !e.isComposing && comboMatch(e, DEFAULT_KEYS.closeTab, true) && closeTabFromControlW(e.repeat)) {
+    e.preventDefault();
+    return;
+  }
   if (e.target instanceof Element &&
       (e.target.matches('input, textarea, select') || e.target.isContentEditable)) return;
   if (e.key !== 'Escape' && document.querySelector('.overlay.show, dialog[open]')) return;
@@ -10763,6 +10780,7 @@ function handleEditorShortcut(e) {
       else if (act === 'rotL') rotate(-90);
       else if (act === 'rotR') rotate(90);
       else if (act === 'closeTab') {
+        if (e.repeat || e.isComposing || e.metaKey) return;
         if (desktopViewMode) desktopHost.send({ type: 'requestClose', apiVersion: 4 });
         else if (editorStore.activeDocument) closeDoc(editorStore.activeDocument);
       }
@@ -13972,6 +13990,10 @@ function handleDesktopHostCommand(message) {
   if (!desktopViewMode || !message || typeof message !== 'object') return;
   if (message.cmd === 'check-view-ready') {
     if (desktopViewReady) desktopHost.send({ type: 'view-ready', apiVersion: 4 });
+    return;
+  }
+  if (message.cmd === 'close-tab-shortcut') {
+    closeTabFromControlW();
     return;
   }
   if (message.cmd === 'background-preview') {

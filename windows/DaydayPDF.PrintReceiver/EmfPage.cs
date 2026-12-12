@@ -187,9 +187,9 @@ internal sealed class EmfPage(VectorPdf pdf, Paper paper, WorkbookPictures? work
                 break;
             case 4097:
                 Require(n >= 4);
-                int f = I(r, 16);
-                if (f == 65538) { Require(outline != null); clip = outline; }
-                else { Require(f is 0 or 1); clip = null; outline = null; }
+                int f = H(r, 16);
+                if (f == 2) { Require(outline != null); clip = outline; }
+                else { Require(f == 1 || (f == 0 && clip == null)); clip = null; outline = null; }
                 break;
             case 4096: Require(n == 0 && !driverPath); driverPath = true; outline = null; break;
             case 4098: Require(driverPath && r.Slice(16, n).SequenceEqual(EndPath)); driverPath = false; break;

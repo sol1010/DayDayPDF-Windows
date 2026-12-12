@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
-    <PreviewPackageVersion>27.0.1.5</PreviewPackageVersion>
-    <PreviewDisplayVersion>0.1.5</PreviewDisplayVersion>
+    <PreviewPackageVersion>27.0.1.6</PreviewPackageVersion>
+    <PreviewDisplayVersion>0.1.6</PreviewDisplayVersion>
     <PreviewChannel>PC</PreviewChannel>
     <Product>anfyPDF</Product>
     <Company>anfyPDF</Company>

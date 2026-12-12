@@ -102,7 +102,11 @@ internal static class ConversionChecks
             BitConverter.GetBytes(items.Length + 2).CopyTo(source, 52);
             return source;
         }
-        static byte[] Prepare(byte[] page) => receiver::DaydayPDF.PrintReceiver.MixedEmfPage.Prepare(page, page.Length, default);
+        static byte[] Prepare(byte[] page)
+        {
+            using var output = new MemoryStream();
+            return receiver::DaydayPDF.PrintReceiver.MixedEmfPage.Rewrite(page, output, default) ? output.ToArray() : page;
+        }
         byte[] marker = [25, 0, 0, 0, 12, 0, 0, 0, 255, 255, 255, 0];
         byte[] ordinary = Page(marker);
         if (!ReferenceEquals(ordinary, Prepare(ordinary))) throw new Exception("Ordinary EMF was rewritten");
@@ -171,9 +175,29 @@ internal static class ConversionChecks
         var expectedClip = Page([33,0,0,0,8,0,0,0], clipImage[2], move, lines, clipImage[5], clipImage[6],
             [67,0,0,0,12,0,0,0,1,0,0,0], dib, [34,0,0,0,12,0,0,0,255,255,255,255], marker);
         if (!clipped.AsSpan().SequenceEqual(expectedClip)) throw new Exception("Bitmap clip geometry or restoration changed");
+        var alternate = clipImage.ToArray();
+        alternate[9] = Driver(4097, [2,0,0,0]);
+        if (!Prepare(Page(alternate.Append(marker).ToArray())).AsSpan().SequenceEqual(expectedClip))
+            throw new Exception("Alternate image clip changed its geometry");
+        var nestedClip = Page([.. clipImage[..^1], .. clipImage, dib, restoreClip, marker]);
+        var nativeClip = new[] { new byte[] {33,0,0,0,8,0,0,0}, clipImage[2], move, lines, clipImage[5], clipImage[6],
+            new byte[] {67,0,0,0,12,0,0,0,1,0,0,0}, dib };
+        byte[] restoreDc = [34,0,0,0,12,0,0,0,255,255,255,255];
+        if (!Prepare(nestedClip).AsSpan().SequenceEqual(Page([.. nativeClip, .. nativeClip, restoreDc, dib, restoreDc, marker])))
+            throw new Exception("Nested image clipping discarded a bitmap or its enclosing clip");
+        try { Prepare(Page([.. clipImage[..^1], .. clipImage])); throw new Exception("Unclosed outer clip accepted"); }
+        catch (InvalidDataException) { }
         try { Prepare(Page(clipImage[..^1])); throw new Exception("Missing clip restore accepted"); }
         catch (InvalidDataException) { }
 
+        var alpha = new byte[164];
+        int[] alphaHeader = [114,164,0,0,2,2,0,0,2,2,0x01ff0000,0,0,0x3f800000,0,0,0x3f800000,0,0,0,0,
+            108,40,148,16,2,2,40,2,-2,0x200001,0,16];
+        Buffer.BlockCopy(alphaHeader, 0, alpha, 0, alphaHeader.Length * sizeof(int));
+        for (int i = 148; i < alpha.Length; i += 4) { alpha[i + 2] = 128; alpha[i + 3] = 128; }
+        if (!Prepare(Page([.. clipImage[..^2], alpha, restoreClip])).AsSpan()
+            .SequenceEqual(Page([.. nativeClip[..^1], alpha, restoreDc])))
+            throw new Exception("Clipped alpha bitmap changed");
         const string rect = "NP 0 0 m 20 0 l 20 20 l 0 20 l CP ";
         var pixels = new byte[64 * 64 * 3];
         pixels[0] = 255;
@@ -222,6 +246,16 @@ internal static class ConversionChecks
 
         byte[] drawing = Prepare(Page(Escape("GpPBeg1\r\n0 0 0 SC 5 setlinewidth 8 setmiterlimit NP 0 0 m 10 "),
             Escape("10 l stroke 20 20 m 30 30 l stroke\r\nGSE\r\n")));
+        var dashed = Prepare(Page(marker, Escape("GpPBeg1\r\n[8 4] 0 setdash NP 0 0 m 30 0 l stroke\r\nGSE\r\n")));
+        int penAt = 0;
+        while (penAt < dashed.Length && BitConverter.ToInt32(dashed, penAt) != 95) penAt += BitConverter.ToInt32(dashed, penAt + 4);
+        if (penAt == dashed.Length || BitConverter.ToInt32(dashed, penAt + 48) != 2 ||
+            BitConverter.ToInt32(dashed, penAt + 52) != 128 || BitConverter.ToInt32(dashed, penAt + 56) != 64)
+            throw new Exception("Lost geometric dash lengths");
+        var phased = Prepare(Page(marker, Escape("GpPBeg1\r\n[8 4] 2 setdash NP 0 0 m 30 0 l stroke\r\nGSE\r\n")));
+        bool filled = false;
+        for (int at = 0; at < phased.Length; at += BitConverter.ToInt32(phased, at + 4)) filled |= BitConverter.ToInt32(phased, at) == 62;
+        if (!filled) throw new Exception("Phased dash produced no outlines");
         List<int> types = [];
         for (int at = 0; at < drawing.Length; at += BitConverter.ToInt32(drawing, at + 4))
         {
@@ -229,7 +263,7 @@ internal static class ConversionChecks
             types.Add(type);
             if (type == 58 && BitConverter.ToInt32(drawing, at + 8) != 8) throw new Exception("Incorrect wire miter limit");
         }
-        if (types.Count(t => t == 59) != 2 || types.Count(t => t == 64) != 2 || types.Contains(106) || types.Count != BitConverter.ToInt32(drawing, 52) ||
+        if (types.Contains(75) || types.Count(t => t == 59) != 2 || types.Count(t => t == 64) != 2 || types.Contains(106) || types.Count != BitConverter.ToInt32(drawing, 52) ||
             drawing.Length != BitConverter.ToInt32(drawing, 48)) throw new Exception("Vector playback stream incomplete");
         foreach (var invalid in new[] { "GpPBeg1\r\nNP 0 0 m", "GpPBeg1\r\nunknown\r\nGSE\r\n" })
         {
@@ -281,6 +315,7 @@ internal static class ConversionChecks
 
     internal static void Run()
     {
+        CadPlotChecks.Run();
         MixedVectorChecks();
         StagingChecks();
         WorkbookLogoChecks.Run();

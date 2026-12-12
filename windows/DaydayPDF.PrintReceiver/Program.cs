@@ -13,6 +13,9 @@ internal static class Program
     {
         try
         {
+            if (args is ["--zyx-plot", var drawing, var time, var spool, var native, var resolution] && long.TryParse(time, out long ticks) &&
+                int.TryParse(resolution, out int dpi) && dpi is >= 0 and <= 9600)
+                return ZyxCadPlot.Run(drawing, ticks, spool, native, dpi);
             if (args is ["--stop"]) return ReceiverSupervisor.Stop();
             if (args is ["--worker", var token, var parent, var deferred] && Guid.TryParseExact(token, "N", out _)
                 && int.TryParse(parent, out int pid) && uint.TryParse(deferred, out uint job))

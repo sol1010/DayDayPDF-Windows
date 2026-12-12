@@ -49,7 +49,7 @@ public sealed class TabSession : INotifyPropertyChanged
     internal string? StartupError { get; set; }
     internal int PaintedThemeRevision { get; set; }
     internal TaskCompletionSource<bool>? StagedFrame { get; set; }
-    internal TaskCompletionSource<bool>? BlankPresentation { get; set; }
+    internal Guid? RestoredTabId { get; init; }
     public bool DocumentSent { get; internal set; }
     internal bool IsReadingDocument { get; set; }
     internal string? PrintOpenRequestId { get; set; }
@@ -209,8 +209,6 @@ public sealed class TabSession : INotifyPropertyChanged
         Controller = null;
         StagedFrame?.TrySetResult(false);
         StagedFrame = null;
-        BlankPresentation?.TrySetResult(false);
-        BlankPresentation = null;
         IsAwaitingPresentation = true;
         ViewReady = false;
         StartupError = null;
