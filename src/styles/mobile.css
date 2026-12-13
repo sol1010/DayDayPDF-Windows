@@ -3,7 +3,7 @@
   body.regionMode #viewer { touch-action: none; }
   #sidebar { touch-action: pan-y; }
   body { -webkit-tap-highlight-color: transparent; }
-  @media (max-width: 768px) {
+  @media (width < 640px) {
     body { height: 100dvh; }  
      
     #btnPrint,
@@ -15,6 +15,8 @@
     #toolbar #btnHome { width: auto; min-width: 0; padding: 0 4px; }
     #btnHome .anfypdfLogo { height: 12.5px; }
     #toolbar .sep { height: 18px; margin: 0 2px; }
+  }
+  @media (max-width: 768px) {
     #textBar {
       max-width: calc(100vw - 12px); padding: 4px 5px; border-radius: 7px;
       overflow-x: auto; overflow-y: hidden; scrollbar-width: none; touch-action: none;
@@ -145,6 +147,8 @@
     #statusbar::-webkit-scrollbar { display: none; }
     #stFile, #stSel { display: none; }
     #statusbar .sbtn { min-height: 38px; min-width: 38px; font-size: 13.5px; flex-shrink: 0; }
+  }
+  @media (width < 640px) {
      
     #main { position: relative; }
     #sidebar {
@@ -168,6 +172,8 @@
       box-shadow: 0 0 0 3px var(--panel); pointer-events: none;
     }
     #sideGrip.dragging::after, #sideGrip:focus-visible::after { background: var(--accent); }
+  }
+  @media (max-width: 768px) {
      
     .overlay {
       align-items: flex-start; overflow-y: auto; padding: max(8px, env(safe-area-inset-top)) 8px max(8px, env(safe-area-inset-bottom));

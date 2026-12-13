@@ -1,0 +1,74 @@
+/* Neutral chrome only. Keep PDF pixels, pen swatches and warning colours intact. */
+:root[data-theme=black], :root[data-theme=black][data-ws-theme] {
+  color-scheme:dark;
+  --bg:#000; --panel:#0c0c0c; --panel2:#1b1b1b; --border:#383838;
+  --text:#efefef; --dim:#b5b5b5; --accent:#d4d4d4; --accent2:#393939; --cur:#c4c4c4;
+  --danger:#ff9b96; --ok:#8dd6a0;
+  --ws-canvas:var(--bg); --ws-panel:var(--panel); --ws-line:var(--border);
+  --ws-text:var(--text); --ws-muted:var(--dim); --ws-soft:#303030;
+  --ws-accent:#ededed; --ws-on-accent:#080808;
+  --ws-shadow:0 6px 24px #0008,0 1px 4px #0005;
+  accent-color:var(--accent);
+}
+:root[data-theme=black] #appBootSplash { --boot-muted:var(--dim); --boot-track:var(--border) }
+:root[data-theme=black] * { scrollbar-color:#ffffff42 transparent }
+:root[data-theme=black] #toolbar { --text:#ddd }
+:root[data-theme=black] :is(.anfypdf-language-menu,.dayday-language-menu) {
+  background-color:var(--panel); color:var(--text); border-color:var(--border);
+}
+:root[data-theme=black] :is(.anfypdf-language-menu,.dayday-language-menu) button::after { color:var(--accent) }
+:root[data-theme=black] .btn.primary { background:var(--accent2); color:#fff; border-color:#595959; box-shadow:none }
+:root[data-theme=black][data-ws-theme] .btn.primary:hover:not(:disabled) { background:#505050; color:#fff }
+:root[data-theme=black][data-ws-theme] :is(.themeOpt.sel,.toolbarDisplayChoice:has(input:checked)) {
+  background:var(--ws-soft); border-color:var(--ws-accent); color:var(--text);
+}
+:root[data-theme=black] .setNavBtn.active { background:var(--ws-soft); color:var(--text) }
+:root[data-theme=black] #sidebar .thumb.current { outline-color:var(--cur) }
+:root[data-theme=black] #viewer .pageWrap { box-shadow:var(--shadow-page) }
+:root[data-theme=black] #viewer .pdfLink:hover { background:#8883; outline-color:#777 }
+
+/* Keep the glass depth without blue or violet light, even over coloured pages. */
+:root[data-theme=black][data-glass] {
+  --glass-opaque:var(--panel);
+  --glass-surface-translucent:rgb(6 6 6 / 78%);
+  --glass-dialog-translucent:rgb(10 10 10 / 92%);
+  --glass-shine:linear-gradient(135deg,#ffffff0c,transparent 48%,#ffffff04);
+  --glass-tint:none;
+  --glass-shadow:0 24px 70px #0008,inset 0 1px 0 #ffffff26,inset 0 -1px 0 #ffffff08;
+}
+:root[data-theme=black][data-glass] body {
+  --glass-pools-cool:radial-gradient(ellipse at 2% 4%,#ffffff0f,transparent 55%);
+  --glass-pools-warm:radial-gradient(ellipse at 97% 96%,#ffffff0c,transparent 52%);
+}
+:root[data-theme=black][data-ws-theme=glass] {
+  --ws-canvas:transparent; --ws-line:#ffffff32; --ws-highlight:inset 0 1px 0 #ffffff12;
+}
+@media (not (prefers-reduced-transparency:reduce)) {
+  :root[data-theme=black][data-glass] {
+    --glass-filter:blur(var(--glass-blur)) saturate(0);
+    --glass-dialog-filter:blur(var(--glass-dialog-blur)) saturate(0);
+    --ws-panel-opacity:80%; --ws-popup-opacity:93%; --ws-glass-filter:var(--glass-filter);
+  }
+}
+:root[data-theme=black][data-glass] :is(.btn.active,#toolbar .btn.active) {
+  background:var(--ws-soft); border-color:var(--ws-line); color:var(--ws-accent);
+}
+:root[data-theme=black][data-glass] :is(.dialog input[type=text],.dialog input[type=password],
+  .dialog input.keycap,.dialog select,#zoomInput,#pageJump,#searchBar input) { background:#0005 }
+:root[data-theme=black][data-glass] :is(button,input,select,[tabindex]):focus-visible { outline-color:var(--accent) }
+:root[data-theme=black][data-glass] #toast { background:#181818f5 }
+:root[data-theme=black] :is(.overlay,#prOverlay) { background-color:#0007 }
+:root[data-theme=black][data-ws-theme=glass] #prOverlay .printDialog {
+  --pr-well:#202020; --out-sheet:#101010;
+  background:var(--glass-shine),var(--glass-dialog); border-color:var(--ws-line);
+  backdrop-filter:var(--glass-dialog-filter); box-shadow:var(--glass-shadow);
+}
+
+:root[data-theme=black][data-office] {
+  --office-strip:#000; --office-ink:var(--ws-text); --office-icon:#ddd;
+  --office-active:var(--ws-soft); --office-paper:var(--ws-panel); --office-line:var(--ws-line);
+}
+:root[data-theme=black][data-workspace=tasks] #main #wsTools {
+  background:var(--ws-surface); border:1px solid var(--ws-line);
+  --ws-text:inherit; --ws-muted:inherit; --ws-soft:inherit; --ws-accent:inherit; --ws-on-accent:inherit;
+}

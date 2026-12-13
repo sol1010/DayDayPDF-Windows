@@ -1,0 +1,505 @@
+/* Shared visual treatment. Print, conversion and page extraction retain their
+   original controls and callbacks, including the native printer fields. */
+:root[data-ws-theme] :is(#prOverlay, #documentToolsOverlay, #exOverlay) {
+  --out-corner: var(--ws-radius);
+  --out-button: var(--out-corner);
+  --out-pad: 24px;
+  --out-control: 38px;
+  --out-gap: 12px;
+  --out-sheet: color-mix(in srgb, var(--ws-panel) 90%, var(--ws-muted));
+  --out-edge: color-mix(in srgb, var(--ws-line) 82%, var(--ws-muted));
+  color: var(--ws-text);
+  font-variant-numeric: tabular-nums;
+}
+:root[data-ws-theme] :is(#prOverlay, #documentToolsOverlay, #exOverlay) > .dialog {
+  color: var(--ws-text);
+  background: var(--ws-panel);
+  border: 1px solid var(--ws-line);
+  border-radius: calc(var(--out-corner) + 6px);
+  box-shadow: var(--ws-shadow);
+  min-width: 0;
+}
+:root[data-ws-theme] :is(#documentToolsOverlay, #exOverlay) > .dialog {
+  padding: var(--out-pad);
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  overflow: auto;
+}
+:root[data-ws-theme] :is(#prOverlay, #documentToolsOverlay, #exOverlay) h3 {
+  font-size: 20px;
+  font-weight: 680;
+  letter-spacing: -.035em;
+  line-height: 1.35;
+  margin: 0 0 18px;
+}
+:root[data-ws-theme] :is(#prOverlay, #documentToolsOverlay) .row {
+  gap: 12px;
+  margin: 0 0 var(--out-gap);
+}
+:root[data-ws-theme] :is(#prOverlay, #documentToolsOverlay) .row label {
+  width: 25%;
+  color: var(--ws-muted);
+  font-size: 13px;
+  line-height: 1.35;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+:root[data-ws-theme] :is(#prOverlay, #documentToolsOverlay) .row :is(select, input[type=text], input[type=number]) {
+  min-height: var(--out-control);
+  border-radius: var(--out-corner);
+  padding: 6px 10px;
+  background: var(--ws-panel);
+  color: var(--ws-text);
+  border: 1px solid var(--out-edge);
+  font-size: 14px;
+  text-overflow: ellipsis;
+}
+:root[data-ws-theme] :is(#prOverlay, #documentToolsOverlay) .row :is(select, input):disabled {
+  background: var(--out-sheet);
+  color: var(--ws-muted);
+}
+:root[data-ws-theme] :is(#prOverlay, #documentToolsOverlay, #exOverlay) .btn:not(.pageNavButton) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--out-control);
+  color: var(--ws-text);
+  background: var(--ws-panel);
+  border: 1px solid var(--out-edge);
+  border-radius: var(--out-button);
+  padding: 7px 16px;
+  font-size: 14px;
+  font-weight: 560;
+}
+:root[data-ws-theme] :is(#prOverlay, #documentToolsOverlay, #exOverlay) .btn.primary {
+  background: var(--ws-accent);
+  color: var(--ws-on-accent);
+  border-color: transparent;
+  font-weight: 650;
+}
+:root[data-ws-theme] :is(#prOverlay, #documentToolsOverlay, #exOverlay) .btn:hover:not(:disabled) {
+  background: var(--ws-soft);
+  border-color: var(--ws-accent);
+}
+:root[data-ws-theme] :is(#prOverlay, #documentToolsOverlay, #exOverlay) .btn.primary:hover:not(:disabled) {
+  color: var(--ws-on-accent);
+  background: color-mix(in srgb, var(--ws-accent) 92%, var(--ws-text));
+}
+:root[data-ws-theme] :is(#prOverlay, #documentToolsOverlay, #exOverlay) :is(input, select, button):focus-visible {
+  outline: 2px solid var(--ws-accent);
+  outline-offset: 2px;
+}
+:root[data-ws-theme] :is(#prOverlay, #documentToolsOverlay, #exOverlay) :is(input[type=checkbox], progress) {
+  accent-color: var(--ws-accent);
+}
+:root[data-ws-theme] :is(#prOverlay, #documentToolsOverlay, #exOverlay) [hidden] { display: none !important; }
+
+/* One print layout across the workspaces. Only the settings column scrolls. */
+.ws-out-meta { font-size:13px; line-height:1.55; color:var(--ws-muted) }
+.ws-out-title { font-size:15px; font-weight:650; flex:none }
+.ws-out-name { min-width:0; max-width:100%; text-overflow:ellipsis; overflow:hidden; white-space:nowrap }
+
+:root[data-ws-theme] #prOverlay {
+  --pr-pad:clamp(16px,2vw,26px);
+  --pr-field:clamp(34px,4.8vh,42px);
+  --pr-gap:clamp(10px,1.8vh,18px);
+  --pr-well:color-mix(in srgb,var(--ws-panel) 87%,var(--ws-muted));
+  --pr-corner:min(var(--ws-radius),13px);
+  background:#07142865;
+}
+:root[data-ws-theme] #prOverlay .printDialog {
+  width:min(1138px,calc(100vw - 44px));
+  height:min(746px,calc(100dvh - 40px - env(safe-area-inset-top) - env(safe-area-inset-bottom)));
+  grid-template-areas:"heading heading" "preview settings" "footer footer";
+  grid-template-columns:minmax(0,1fr) clamp(348px,33.5%,390px);
+  grid-template-rows:auto minmax(0,1fr) auto;
+  isolation:isolate; padding:0; overflow:hidden; max-width:none; max-height:none;
+  box-shadow:0 24px 70px #030b1e40,0 2px 6px #030b1e1a;
+}
+:root[data-ws-theme=glass] #prOverlay .printDialog {
+  background:linear-gradient(145deg,#ffffffeb,#f0f5fce6 55%,#f6f3ffed);
+  border-color:#ffffffc9; backdrop-filter:blur(30px) saturate(135%);
+  box-shadow:inset 0 1px #fff8,0 24px 75px #08112140;
+}
+:root[data-ws-theme=glass][data-theme=dark] #prOverlay .printDialog {
+  --pr-well:#98b5d432; --out-sheet:#0b172947; --ws-accent:#cceaff; --ws-soft:#659dc14a;
+  background:linear-gradient(145deg,#354358ec,#172231f2 53%,#1c2838ed);
+  border-color:#ffffff42; box-shadow:inset 0 1px #ffffff29,0 32px 90px #03071169;
+}
+:root[data-ws-theme=fluent] #prOverlay { --pr-well:var(--ws-panel) }
+:root[data-ws-theme=material] #prOverlay { --pr-well:color-mix(in srgb,var(--ws-panel) 65%,var(--ws-soft)) }
+#prOverlay :is(.prHeading,.prFooter,.ws-out-head,.prNavBar,.prMagnify,.prStepper,.prMark,.prOrder,.prSummary) {
+  display:flex; align-items:center; min-width:0;
+}
+#prOverlay :is(.prHeading,.prFooter) { gap:14px; padding:0 var(--pr-pad); min-height:clamp(62px,9vh,78px) }
+#prOverlay .prHeading { grid-area:heading }
+#prOverlay .prIdentity { flex:1; min-width:0 }
+:root[data-ws-theme] #prOverlay #prTitle { margin:0; font-size:20px; font-weight:700; line-height:1.28 }
+#prOverlay .prMark {
+  justify-content:center; flex:none; width:40px; height:40px; font-size:19px;
+  background:var(--ws-soft); color:var(--ws-accent); border-radius:var(--pr-corner);
+}
+#prOverlay :is(.prDocument,.prDimensions,.ws-out-estimate,.prOrder,.prRememberHint),#prOverlay #prDuplexHint {
+  color:var(--ws-muted); font-size:12.5px; line-height:1.5; margin:0;
+}
+#prOverlay :is(.prDocument,.prDimensions,.prSequence) { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+#prOverlay [data-pr-action] {
+  display:grid; place-items:center; padding:0; background:transparent; border:0;
+  border-radius:var(--pr-corner); color:var(--ws-text); cursor:pointer; font:inherit; font-size:19px;
+  height:32px; min-width:32px; line-height:1;
+}
+#prOverlay [data-pr-action]:enabled:hover { color:var(--ws-accent); background:var(--ws-soft) }
+#prOverlay [data-pr-action]:disabled { opacity:.4; cursor:default }
+#prOverlay [data-pr-action=close] { font-size:24px; color:var(--ws-muted) }
+
+:root[data-ws-theme] #prOverlay .prPreviewPanel {
+  grid-area:preview; margin-left:calc(var(--pr-pad) * .76); overflow:hidden;
+  background:var(--out-sheet); border:1px solid var(--ws-line); border-radius:calc(var(--pr-corner) + 4px);
+}
+#prOverlay .ws-out-head {
+  flex:none; gap:8px; padding:0 20px; height:clamp(40px,6vh,58px); font-size:13px;
+}
+#prOverlay .ws-out-head strong { flex:none; font-weight:600 }
+#prOverlay .prDimensions { margin-left:auto }
+:root[data-ws-theme] #prOverlay #prPrevBox { padding:2px 22px; overscroll-behavior:contain }
+#prOverlay #prPreview { box-shadow:0 1px 3px #0e192620,0 6px 15px #0b14251c }
+#prOverlay .prNavBar { flex:none; padding:0 12px; gap:10px; min-height:clamp(42px,6.4vh,60px) }
+:root[data-ws-theme] #prOverlay #prPreviewNav {
+  --page-nav-size:34px; --page-nav-number-width:32px; --page-nav-font-size:13px;
+  margin:0; border:0; border-radius:var(--pr-corner); background:transparent;
+}
+#prOverlay .pageNavCounter { border:0; padding:0; font-weight:650 }
+:root[data-ws-theme] #prOverlay #prPreviewNav :is(button,input,span) { background:transparent; color:var(--ws-text) }
+:root[data-ws-theme] #prOverlay #prPreviewNav :is(button,input):not(:disabled):hover { background:var(--ws-soft) }
+:root[data-ws-theme] #prOverlay :is(#prPreviewNav,.prNavBar,.prStepper) :focus-visible { outline-offset:-3px }
+:root[data-ws-theme] #prOverlay #prPrevLabel {
+  flex:0 1 auto; padding:0 0 0 14px; border-left:1px solid var(--ws-line); font-size:12px; color:var(--ws-muted);
+}
+#prOverlay .prMagnify { margin-left:auto; flex:none }
+#prOverlay [data-pr-action=fit] { font-size:13px; min-width:48px; font-weight:600 }
+#prOverlay [data-pr-action=fit][data-fitted] #prPreviewZoom,
+#prOverlay [data-pr-action=fit]:not([data-fitted]) [data-pr-label=fit] { display:none }
+
+:root[data-ws-theme] #prOverlay .prSettings {
+  grid-area:settings; min-width:0; min-height:0; max-height:none; overflow:auto;
+  padding:12px var(--pr-pad); overscroll-behavior:contain; scrollbar-width:thin;
+}
+#prOverlay .prFields {
+  display:grid; flex:none; grid-template-columns:repeat(2,minmax(0,1fr));
+  align-items:end; gap:var(--pr-gap) 12px; margin-block:auto;
+}
+#prOverlay .prFields :is(.prWide,.prOrder,.prRememberHint,#prDuplexHint) { grid-column:1 / -1 }
+#prOverlay .prFields:has(#prDesktopOptions[hidden]) :is(.prNative,#prDuplexHint) { display:none }
+#prOverlay .prFields:not(:has(#prDesktopOptions:not([hidden]))) .row:has(#prOrient) { grid-area:1 / 2 }
+:root[data-ws-theme] #prOverlay .prFields .row {
+  display:flex; flex-direction:column; align-items:stretch; min-width:0; margin:0; gap:6px;
+}
+:root[data-ws-theme] #prOverlay .prFields :is(.row > label,#prMethodLabel) {
+  width:auto; font-size:13.5px; line-height:1.35; font-weight:620; color:var(--ws-text);
+}
+:root[data-ws-theme] #prOverlay .prFields .row :is(select,input[type=text]),#prOverlay .prStepper {
+  height:var(--pr-field); min-height:var(--pr-field); width:100%; flex:none; min-width:0;
+  background:var(--pr-well); color:var(--ws-text); border:1px solid var(--ws-line);
+  border-radius:var(--pr-corner); font-size:13.5px;
+}
+#prOverlay .prWithIcon { position:relative }
+#prOverlay .prWithIcon i { position:absolute; left:12px; top:50%; transform:translateY(-50%); color:var(--ws-muted); pointer-events:none }
+:root[data-ws-theme] #prOverlay .prFields .row select#prPrinter { padding-left:35px }
+#prOverlay select option { background:var(--ws-panel); color:var(--ws-text) }
+#prOverlay .prFields select:disabled { opacity:.65 }
+:root[data-ws-theme] #prOverlay #prCopies {
+  text-align:center; background:none; color:var(--ws-text); border:0; padding:0;
+  height:100%; font-size:14px; font-weight:600; appearance:textfield;
+}
+#prOverlay #prCopies::-webkit-inner-spin-button,#prOverlay #prCopies::-webkit-outer-spin-button { appearance:none; margin:0 }
+#prOverlay .prStepper button { height:100%; min-width:var(--pr-field) }
+#prOverlay .prMethods { position:relative }
+:root[data-ws-theme] #prOverlay .prFields .row #prMode {
+  position:absolute; width:1px; height:1px; min-height:0; padding:0; clip-path:inset(50%); pointer-events:none;
+}
+#prOverlay .prCards { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px }
+:root[data-ws-theme] #prOverlay .prFields .prCards label {
+  display:flex; width:auto; align-items:center; gap:9px; padding:10px; min-width:0; min-height:62px;
+  background:var(--pr-well); border:1px solid var(--ws-line); color:var(--ws-text);
+  border-radius:var(--pr-corner); cursor:pointer;
+}
+#prOverlay .prCards span { display:grid; min-width:0; gap:3px; font-size:13.5px; word-break:keep-all }
+#prOverlay .prCards small { font-size:11.5px; color:var(--ws-muted) }
+#prOverlay .prCards :is(i,svg) { flex:none; font-size:17px }
+#prOverlay .prCards input { order:1; margin-left:auto; flex:none; width:15px; height:15px; accent-color:var(--ws-accent) }
+:root[data-ws-theme] #prOverlay .prFields .prCards label:has(:checked) {
+  background:var(--ws-soft); border-color:var(--ws-accent); color:var(--ws-accent);
+}
+#prOverlay .prCards label:has(:disabled) { opacity:.55; cursor:default }
+#prOverlay .prCards label:hover:has(:enabled) { box-shadow:inset 0 0 0 1px var(--ws-accent) }
+#prOverlay .prOrder { gap:8px; justify-content:space-between; font-size:12px }
+#prOverlay .prOrder span:first-child { flex:none; color:var(--ws-text); font-weight:550 }
+#prOverlay .prSequence { text-align:right; font-variant-numeric:tabular-nums }
+#prOverlay .prOrder span:first-child::before { content:""; display:inline-block; width:6px; height:6px; border:2px solid var(--ws-accent); border-radius:50%; margin-right:7px }
+#prOverlay .prFooter { grid-area:footer }
+#prOverlay .prSummary { flex:1; flex-wrap:wrap; gap:2px 12px; max-height:11vh; overflow:auto }
+:root[data-ws-theme] #prOverlay #prInfo { font-size:14px; line-height:1.4; font-weight:650; color:var(--ws-text); margin:0 }
+#prOverlay .prFooter .btns { padding:0; margin:0; flex:none; gap:10px }
+:root[data-ws-theme] #prOverlay .prFooter .btn {
+  flex:none; height:42px; min-height:0; min-width:94px; padding:0 18px; font-size:14px; gap:9px;
+}
+:root[data-ws-theme] #prOverlay .prFooter #prOk { min-width:136px }
+:root[data-ws-theme=glass] #prOverlay .prFooter #prCancel { background:var(--pr-well); border-color:transparent }
+:root[data-ws-theme=glass] #prOverlay .prFooter #prCancel:hover { background:var(--ws-soft) }
+
+@media(max-height:720px),(max-width:980px){
+  :root[data-ws-theme] #prOverlay { --pr-pad:16px; --pr-gap:10px; --pr-field:34px }
+  :root[data-ws-theme] #prOverlay .printDialog {
+    width:calc(100vw - 24px); max-width:1138px; height:calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); max-height:746px;
+    grid-template-columns:minmax(0,1fr) clamp(311px,36vw,360px);
+  }
+  #prOverlay :is(.prHeading,.prFooter) { min-height:58px }
+  #prOverlay .prSettings .prCards label { padding:8px }
+  #prOverlay .prNavBar { padding:0 6px; gap:4px }
+  #prOverlay .ws-out-head { padding:0 12px }
+  :root[data-ws-theme] #prOverlay #prPrevBox { padding-inline:12px }
+}
+@media(max-width:850px){
+  :root[data-ws-theme] #prOverlay #prPreviewNav { --page-nav-number-width:26px; --page-nav-size:32px }
+  :root[data-ws-theme] #prOverlay #prPrevLabel { padding-left:6px; font-size:11.5px }
+  #prOverlay .ws-out-head { font-size:12px; gap:5px }
+  #prOverlay .prDimensions { font-size:11.5px }
+}
+@media(max-width:760px){
+  :root[data-ws-theme] #prOverlay { --pr-pad:12px; --pr-field:40px; --pr-gap:12px }
+  :root[data-ws-theme] #prOverlay .printDialog {
+    width:calc(100vw - 12px); height:calc(100dvh - 16px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    grid-template-areas:"heading" "preview" "settings" "footer";
+    grid-template-columns:minmax(0,1fr);
+    grid-template-rows:auto minmax(0,1.15fr) minmax(0,1fr) auto;
+  }
+  :root[data-ws-theme] #prOverlay .prPreviewPanel { margin-inline:8px }
+  #prOverlay .ws-out-head { height:30px; padding-inline:8px }
+  #prOverlay .prNavBar { min-height:40px; justify-content:space-between }
+  #prOverlay :is(.prHeading,.prFooter) { gap:8px; min-height:54px }
+  #prOverlay .prMark { width:33px; height:33px; font-size:16px }
+  :root[data-ws-theme] #prOverlay #prTitle { font-size:17px }
+  #prOverlay .prFooter .btns { gap:6px }
+  :root[data-ws-theme] #prOverlay .prFooter .btn { min-width:62px; padding:0 12px; height:38px }
+  :root[data-ws-theme] #prOverlay .prFooter #prOk { min-width:84px }
+  :root[data-ws-theme] #prOverlay #prInfo { font-size:12px }
+  #prOverlay .prFields { gap:10px 8px; margin:0 }
+  :root[data-ws-theme] #prOverlay .prFields .row :is(select,input[type=text]) { font-size:15px; padding-inline:7px }
+  :root[data-ws-theme] #prOverlay .prFields .prCards label { padding:8px; gap:6px }
+  #prOverlay #prPrevLabel { max-width:100px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+  #prOverlay .prSummary { max-height:48px }
+}
+@media(max-width:420px),(max-width:695px) and (max-height:530px){
+  #prOverlay #prPrevLabel span:first-child { display:none }
+  #prOverlay #prPrevLabel { border:0; flex:none; padding:0 }
+  #prOverlay #prPreviewSource::before { content:"↳ " }
+}
+@media(max-width:370px),(max-width:630px) and (max-height:530px){
+  #prOverlay .prCards :is(i,svg),.prPreviewPanel .ws-out-head svg { display:none }
+  :root[data-ws-theme] #prOverlay #prPreviewNav { --page-nav-number-width:21px; --page-nav-size:28px }
+  #prOverlay .prMagnify button { min-width:26px }
+  #prOverlay .prMagnify [data-pr-action=fit] { min-width:39px; font-size:12px }
+  #prOverlay .prStepper button { min-width:30px }
+}
+@media(min-width:565px) and (max-width:760px) and (max-height:530px){
+  :root[data-ws-theme] #prOverlay .printDialog {
+    grid-template-areas:"heading heading" "preview settings" "footer footer";
+    grid-template-columns:minmax(0,1fr) minmax(0,.95fr); grid-template-rows:auto minmax(0,1fr) auto;
+  }
+  :root[data-ws-theme] #prOverlay .prPreviewPanel { margin-right:0 }
+}
+@media(max-height:530px){
+  #prOverlay .ws-out-head { height:30px }
+  #prOverlay :is(.prHeading,.prFooter) { min-height:48px }
+  :root[data-ws-theme] #prOverlay #prTitle { font-size:16px }
+  #prOverlay .prMark { width:32px; height:32px }
+  #prOverlay .prNavBar { min-height:36px }
+  :root[data-ws-theme] #prOverlay .prFooter .btn { height:36px }
+}
+
+/* PNG/JPG conversion and selected-page export. */
+:root[data-ws-theme] #documentToolsOverlay .documentToolsNote {
+  color: var(--ws-muted);
+  margin: 4px 0 18px;
+  font-size: 14px;
+  line-height: 1.65;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+:root[data-ws-theme] #documentToolsOverlay .documentFilePicker {
+  border-radius: var(--out-corner);
+  border-color: var(--ws-line);
+  background: var(--out-sheet);
+  margin-top: 0;
+}
+:root[data-ws-theme] #documentToolsOverlay .documentToolsStatus { color: var(--ws-text); }
+:root[data-ws-theme] #documentToolsOverlay[data-ws-images] .documentToolsDialog {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: min(560px, 96vw);
+}
+:root[data-ws-theme] #documentToolsOverlay[data-ws-images] .documentToolsDialog > .btns {
+  grid-row: 8;
+  align-self: end;
+}
+:root[data-ws-theme] #documentToolsOverlay[data-ws-images] .ws-out-files {
+  grid-row: 5;
+  position: relative;
+}
+.ws-out-files, .ws-out-selection {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 20px;
+  border-radius: calc(var(--out-corner) + 4px);
+  min-width: 0;
+  background: var(--out-sheet);
+}
+.ws-out-badge, .ws-out-more {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 8px;
+  background: var(--ws-panel);
+  color: var(--ws-text);
+  border-radius: var(--out-corner);
+  font-size: 12px;
+  font-weight: 600;
+}
+.ws-out-result {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 15px;
+  padding-top: 13px;
+  border-top: 1px solid var(--out-edge);
+}
+.ws-out-strip {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 8px 0;
+}
+.ws-out-tile {
+  margin: 0;
+  min-width: 0;
+  flex: 0 1 96px;
+  text-align: center;
+}
+.ws-out-page {
+  display: grid;
+  place-items: center;
+  position: relative;
+  height: 110px;
+}
+.ws-out-img {
+  max-width: 100%;
+  max-height: 110px;
+  box-shadow: 0 2px 7px #18233825;
+  background: #fff;
+}
+.ws-out-page:empty::before {
+  content: '';
+  display: block;
+  height: 78px;
+  width: min(55px, 100%);
+  border: 1px solid var(--out-edge);
+  border-radius: 3px;
+  background: linear-gradient(45deg, var(--ws-line) 50%, transparent 50%) top right / 14px 14px no-repeat,
+    repeating-linear-gradient(var(--ws-line) 0 2px, transparent 2px 9px) center / 66% 30px no-repeat,
+    var(--ws-panel);
+  clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 0 100%);
+}
+.ws-out-index {
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--ws-muted);
+  overflow-wrap: anywhere;
+}
+:root[data-ws-theme] #exOverlay .dialog { width: 490px !important; }
+:root[data-ws-theme] #exOverlay .ws-out-selection { margin-bottom: 12px; }
+:root[data-ws-theme] #exOverlay label.tbChk {
+  display: flex;
+  align-items: center;
+  min-height: var(--out-control);
+  gap: 9px;
+  max-width: 100%;
+  color: var(--ws-text);
+  font-size: 13px;
+}
+:root[data-ws-theme] #exOverlay #exDel { flex: none; width: 17px; height: 17px; }
+:root[data-ws-theme] #exOverlay .row:last-child { flex-wrap: wrap; margin-bottom: 0; }
+:root[data-ws-theme] #exOverlay #exCancel { margin-right: auto; }
+
+@media (min-width: 900px) {
+  :root[data-ws-theme] #documentToolsOverlay[data-ws-images] .documentToolsDialog {
+    width: min(930px, calc(100vw - 60px));
+    grid-template-columns: minmax(0, .93fr) minmax(0, 1.07fr);
+    column-gap: var(--out-pad);
+    grid-template-rows: auto auto auto auto 1fr auto auto auto;
+  }
+  :root[data-ws-theme] #documentToolsOverlay[data-ws-images] .ws-out-files {
+    grid-area: 1 / 2 / 9 / 3;
+    justify-content: center;
+  }
+  :root[data-ws-theme] #documentToolsOverlay[data-ws-images] .documentToolsStatus { grid-row: 6; }
+  :root[data-ws-theme] #documentToolsOverlay[data-ws-images] progress { grid-row: 7; }
+  :root[data-ws-theme][data-workspace="studio"] #documentToolsOverlay[data-ws-images] .documentToolsDialog {
+    grid-template-columns: minmax(0, 1.07fr) minmax(0, .93fr);
+  }
+  :root[data-ws-theme][data-workspace="studio"] #documentToolsOverlay[data-ws-images] .ws-out-files { grid-column: 1; }
+  :root[data-ws-theme][data-workspace="tasks"] #documentToolsOverlay .row {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+  :root[data-ws-theme][data-workspace="tasks"] #documentToolsOverlay .row :is(select, input, label) { width: 100%; }
+  :root[data-ws-theme][data-workspace="focus"] :is(#documentToolsOverlay, #exOverlay) {
+    --out-pad: 30px;
+    --out-gap: 15px;
+  }
+}
+
+:root[data-ws-theme="glass"] :is(#documentToolsOverlay, #exOverlay) > .dialog {
+  backdrop-filter: var(--ws-glass-filter,blur(24px) saturate(132%));
+  background: color-mix(in srgb, var(--ws-panel) var(--ws-popup-opacity,90%), transparent);
+}
+:root[data-ws-theme="material"] :is(#prOverlay, #documentToolsOverlay, #exOverlay) {
+  --out-button: 100px;
+  --out-sheet: color-mix(in srgb, var(--ws-panel) 50%, var(--ws-soft));
+}
+:root[data-ws-theme="fluent"] :is(#prOverlay, #documentToolsOverlay) .row :is(select, input:not([type=radio],#prCopies)) {
+  box-shadow: 0 1px 0 var(--ws-line);
+}
+:root[data-ws-theme][data-workspace="engineering"] :is(#documentToolsOverlay, #exOverlay) {
+  --out-control: 32px;
+  --out-gap: 8px;
+  --out-pad: 16px;
+  --out-corner: 4px;
+  --out-button: 4px;
+}
+:root[data-ws-theme][data-workspace="touch"] :is(#documentToolsOverlay, #exOverlay) {
+  --out-control: 48px;
+}
+@media (max-width: 899px), (max-height: 650px) {
+  :root[data-ws-theme] :is(#documentToolsOverlay, #exOverlay) {
+    --out-pad: 16px;
+    --out-gap: 10px;
+  }
+}
+@media (max-width: 760px) {
+  :root[data-ws-theme] :is(#documentToolsOverlay, #exOverlay) {
+    --out-control: 44px;
+    --out-gap: 10px;
+    --out-pad: 14px;
+  }
+  :root[data-ws-theme] #documentToolsOverlay .row :is(select, input[type=text], input[type=number]) { font-size: 16px; }
+  .ws-out-files, .ws-out-selection { padding: 14px; gap: 8px; }
+  .ws-out-strip { gap: 6px; }
+  .ws-out-index { font-size: 10px; }
+  .ws-out-page { height: 80px; }
+  .ws-out-img { max-height: 80px; }
+}

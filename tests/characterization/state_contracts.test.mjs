@@ -6,6 +6,7 @@ import { runInNewContext } from 'node:vm';
 
 import { createEditorStore } from '../../src/state/editor-store.js';
 import { createViewportZoom } from '../../src/ui/editor/viewport-zoom.js';
+import { createViewportScrollSpace, pageFitRect } from '../../src/ui/editor/viewport-scroll-space.js';
 import {
   createWindowsAccessPolicy,
   normalizeWindowsAccessPolicy,
@@ -141,7 +142,7 @@ function appSection(start, end) {
   assert.ok(from >= 0 && to > from, `missing editor section: ${start}`);
   return editorApp.slice(from, to);
 }
-function viewRuntime({ mode = 'scroll', mobile = false } = {}) {
+function viewRuntime({ mode = 'scroll', mobile = false, overlay = mobile } = {}) {
   const store = createEditorStore();
   const first = { ...documentState(1, 'A'), fitDone: true };
   const second = { ...documentState(2, 'B'), fitDone: true };
@@ -151,13 +152,15 @@ function viewRuntime({ mode = 'scroll', mobile = false } = {}) {
   const noop = () => {};
   const viewer = {
     scrollTop: 0, clientWidth: 1024, clientHeight: 852,
+    ownerDocument: { defaultView: { getComputedStyle: () => ({scrollPaddingBottom: 'auto'}) } },
     querySelectorAll: () => [], getBoundingClientRect: () => ({ top: 0, bottom: 852 }),
   };
   const context = {
-    editorStore: store, viewer, viewMode: mode, createViewportZoom,
+    editorStore: store, viewer, viewMode: mode, createViewportZoom, pageFitRect,
     document: { documentElement: { style: { setProperty: (name, value) => styles.set(name, value) } } },
     settings: { set: (name, value) => savedSettings.set(name, value) },
     isMobileLayout: () => mobile,
+    sidebar: {}, getComputedStyle: () => ({ position: overlay ? 'absolute' : 'relative' }),
     $: () => ({ style: {} }), resetTransientEditState: noop, setButtons: noop,
     updateUndoButtons: noop, rebuildAll: noop, renderTabs: noop, scheduleAutosave: noop,
     prioritizeReading: noop, rememberPageView: noop, restorePageView: () => false,
@@ -179,6 +182,7 @@ function viewRuntime({ mode = 'scroll', mobile = false } = {}) {
     const initialThumbW = thumbW, THUMB_DISPLAY_MIN = 84, THUMB_DISPLAY_MAX = 168;
     const documentThumbnailViews = new WeakMap();
     const panelMax = () => 1000;
+    ${appSection('function thumbnailOverlay()', 'function updateThumbsTooltip()')}
     ${appSection('function switchDoc(d)', 'let closeDocResolve')}
     ${appSection('let viewFitRevision = 0', 'function targetIndices()')}
     ${appSection('function setThumbWidth(', "sidebar.addEventListener('wheel'")}
@@ -323,6 +327,16 @@ test('queued automatic refits and scroll restoration are invalidated when leavin
   assert.equal(viewer.scrollTop, 450, 'an older callback for the same document must also be ignored');
 });
 
+test('compact desktop windows keep docked thumbnail sizes per tab', () => {
+  const { api, first, second } = viewRuntime({ mobile: true, overlay: false });
+  api.switchDoc(first);
+  api.setThumbWidth(96);
+  api.switchDoc(second);
+  assert.equal(api.thumbnailView().thumbW, 168);
+  api.switchDoc(first);
+  assert.equal(api.thumbnailView().thumbW, 96);
+});
+
 test('mobile tab switches retain the existing shared thumbnail drawer behavior', () => {
   const { api, first, second } = viewRuntime({ mobile: true });
   api.switchDoc(first);
@@ -331,6 +345,38 @@ test('mobile tab switches retain the existing shared thumbnail drawer behavior',
   assert.equal(api.thumbnailView().thumbW, 96);
   api.switchDoc(first);
   assert.equal(api.thumbnailView().thumbW, 96);
+});
+
+test('page navigation restores the reading position without restoring an old zoom or width fit', () => {
+  const store = createEditorStore();
+  const doc = { ...documentState(1, 'A'), fitDone: true, zoom: 1.1 };
+  store.documents.push(doc);
+  store.activate(doc);
+  const viewer = { clientWidth: 660, clientHeight: 440, scrollLeft: 0, scrollTop: 0,
+    getBoundingClientRect: () => ({left:0, top:0}) };
+  const wrap = { isConnected:true, getBoundingClientRect:()=>({
+    left:-viewer.scrollLeft, top:-viewer.scrollTop, width:600*store.zoom, height:800*store.zoom,
+  }) };
+  const viewportZoom = createViewportZoom({viewer, getZoom:()=>store.zoom,
+    applyZoom:()=>assert.fail('A page switch must not set the document zoom')});
+  const api = runInNewContext(`
+    ${appSection('const pageViews =', 'const documentModel =')}
+    ${appSection('function rememberPageView()', 'function gotoPage(')}
+    ({ rememberPageView, restorePageView })
+  `, { editorStore:store, viewportZoom, viewMode:'scroll', baseOfCurrent:()=>0,
+    document:{ getElementById:()=>wrap } });
+  api.rememberPageView();
+  store.zoom = 1.85;
+  store.fitWidth = false;
+  assert.ok(api.restorePageView());
+  assert.equal(store.zoom,1.85);
+  assert.equal(store.fitWidth,false);
+  assert.ok(Math.abs(viewer.scrollLeft - 225) < 1e-6);
+  assert.ok(Math.abs(viewer.scrollTop - 150) < 1e-6);
+  api.rememberPageView();
+  store.fitWidth = true;
+  api.restorePageView();
+  assert.equal(store.fitWidth,true);
 });
 
 test('zoom anchors preserve the viewed page across width fits with fixed gaps and mixed page sizes', () => {
@@ -359,6 +405,25 @@ test('zoom anchors preserve the viewed page across width fits with fixed gaps an
       assert.ok(Math.abs(point() - before) < 1e-10, 'same document point stays centered on page ' + (index + 1));
     }
   }
+});
+
+test('floating tools reserve fit and page alignment space without shortening the scroll viewport', () => {
+  const { viewer } = viewRuntime();
+  assert.equal(pageFitRect(viewer).height,852);
+  viewer.ownerDocument.defaultView.getComputedStyle = () => ({scrollPaddingBottom:'68px'});
+  const scroll = createViewportScrollSpace({viewer});
+  const page = bottom => ({style:{},getBoundingClientRect:()=>({top:0,bottom})});
+  assert.equal(pageFitRect(viewer).height,784);
+  scroll.align([page(700)]);
+  assert.equal(viewer.scrollTop,-42);
+  viewer.scrollTop=0;
+  scroll.align([page(900)],true);
+  assert.equal(viewer.scrollTop,140);
+  assert.equal(viewer.clientHeight,852);
+  viewer.ownerDocument.defaultView.getComputedStyle = () => ({
+    scrollPaddingLeft:'120px',scrollPaddingTop:'40px',scrollPaddingRight:'204px',scrollPaddingBottom:'84px'
+  });
+  assert.deepEqual(pageFitRect(viewer),{left:120,top:40,width:700,height:728,right:820,bottom:768});
 });
 
 test('fit page centers a newly opened document without borrowing the previous tab scroll position', async () => {

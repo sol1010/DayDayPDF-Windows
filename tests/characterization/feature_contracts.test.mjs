@@ -12,6 +12,7 @@ import { createMergeFeature } from '../../src/features/merge/merge-documents.js'
 import { createOriginalSourceEditor } from '../../src/features/original-editor/original-source-editor.js';
 import { createOverlayEditorFeature } from '../../src/features/overlay-editor/overlay-editor.js';
 import { createPageOrganizerFeature } from '../../src/features/page-organizer/page-organizer.js';
+import { thumbnailSlots } from '../../src/ui/editor/thumbnail-drop.js';
 import { createPrintExportFeature } from '../../src/features/print-export/print-export.js';
 import { createRecoveryFeature } from '../../src/features/recovery/recovery.js';
 import { createSearchViewFeature } from '../../src/features/search-view/search-view.js';
@@ -48,6 +49,38 @@ test('document feature preserves the runtime document shape, page DTO fields, an
   assert.deepEqual(documentModel.lockedSourceIds([
     { src: 31 }, { src: 31 }, { src: 32 }, { src: null },
   ], id => sources.get(id)), [31]);
+});
+
+test('both card edges and the whitespace resolve to one centered insertion slot', () => {
+  const boxes = Array.from({length:13}, (_, index) => {
+    const left = 20 + (index % 6) * 118, top = 20 + Math.floor(index / 6) * 158;
+    return {index, left, right:left+100, top, bottom:top+140};
+  });
+  const slot = thumbnailSlots(boxes,18,18);
+  const middle = slot(247,234);
+  assert.equal(middle.index,8);
+  assert.equal(middle.left,247);
+  assert.ok(middle.vertical);
+  for (const x of [221,240,253,267]) assert.deepEqual(slot(x,234),middle);
+  assert.equal(slot(10,80).index,0);
+  assert.equal(slot(735,80).index,6);
+  assert.equal(slot(10,234).index,6);
+  assert.equal(slot(130,370).index,13);
+  const pages = boxes.map(b=>b.index+1);
+  const organizer = createPageOrganizerFeature({clonePage});
+  assert.deepEqual(organizer.move(pages,new Set([9,11]),9,middle.index).pages,
+    [1,2,3,4,5,6,7,8,10,12,9,11,13]);
+});
+
+test('single column uses the middle of the vertical gap between unequal thumbnail heights', () => {
+  const slot = thumbnailSlots([{index:0,left:8,right:128,top:10,bottom:90},
+    {index:1,left:8,right:128,top:106,bottom:266}],10,16);
+  const middle = slot(75,98);
+  assert.equal(middle.index,1);
+  assert.equal(middle.top,98);
+  assert.equal(middle.vertical,false);
+  assert.deepEqual(slot(12,80),middle);
+  assert.deepEqual(slot(119,118),middle);
 });
 
 test('page organizer keeps index selection, object identity, rotation cache swap, and deep clipboard clones', () => {

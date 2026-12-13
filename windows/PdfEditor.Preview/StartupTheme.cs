@@ -12,6 +12,7 @@ internal sealed record StartupTheme(string Name, bool Glass)
     internal Color Background => (Name, Glass) switch
     {
         ("white", _) => Colors.White,
+        ("black", _) => Colors.Black,
         ("light", true) => Color.FromRgb(0xED, 0xF0, 0xF2),
         ("light", false) => Color.FromRgb(0xE8, 0xEA, 0xED),
         ("dark", true) => Color.FromRgb(0x17, 0x1B, 0x22),
@@ -25,7 +26,7 @@ internal sealed record StartupTheme(string Name, bool Glass)
             if (File.Exists(CachePath))
             {
                 var key = File.ReadAllText(CachePath).Trim();
-                if (key is "white" or "light" or "dark" or "light-glass" or "dark-glass")
+                if (key is "white" or "light" or "dark" or "black" or "white-glass" or "light-glass" or "dark-glass" or "black-glass")
                 {
                     _saved = key;
                     Current = new(key.Split('-')[0], key.EndsWith("-glass", StringComparison.Ordinal));
@@ -46,12 +47,12 @@ internal sealed record StartupTheme(string Name, bool Glass)
         var result = await RecoveryMaintenance.RunAsync(environment, MainWindow.EnsureControllerParkingHostHandle(), new { mode = "startup-theme" });
         string? theme = result.GetProperty("theme").GetString();
         return theme == "glass" ? new("light", true)
-            : new(theme is "white" or "light" ? theme : "dark", result.GetProperty("glass").GetBoolean());
+            : new(theme is "white" or "light" or "black" ? theme : "dark", result.GetProperty("glass").GetBoolean());
     }
 
     internal static void Remember(string theme, bool glass)
     {
-        Current = new(theme, glass && theme != "white");
+        Current = new(theme, glass);
         string key = Current.Glass ? theme + "-glass" : theme;
         if (_saved == key) return;
         try

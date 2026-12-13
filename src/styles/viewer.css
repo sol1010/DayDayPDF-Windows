@@ -8,6 +8,7 @@
 
    
   #sidebar {
+    position: relative;
     width: var(--panelw, 236px); background: var(--panel);
     overflow-y: auto; padding: 10px 8px; flex-shrink: 0; user-select: none;
     display: flex; flex-wrap: wrap; gap: 10px 8px;
@@ -19,7 +20,7 @@
     width: 5px; flex-shrink: 0; cursor: col-resize; touch-action: none; user-select: none;
     background: var(--border); transition: background .15s;
   }
-  :root[data-theme="white"] #sideGrip:not(:hover):not(.dragging) {
+  :root[data-theme="white"]:not([data-glass]) #sideGrip:not(:hover):not(.dragging) {
     background: var(--panel); border-left: 1px solid var(--border);
   }
   #sideGrip:hover, #sideGrip.dragging { background: var(--accent); }
@@ -31,10 +32,16 @@
   .thumb.selected { border-color: var(--accent); background: rgba(76,141,255,.12); }
   .thumb.current { outline: 2px solid var(--cur); outline-offset: 1px; }
   .thumb.current .num { color: var(--cur); font-weight: bold; }
-  .thumb.dragover-before { box-shadow: 0 -3px 0 0 var(--accent); }
-  .thumb.dragover-after { box-shadow: 0 3px 0 0 var(--accent); }
-  .thumb.dragover-left { box-shadow: -3px 0 0 0 var(--accent); }
-  .thumb.dragover-right { box-shadow: 3px 0 0 0 var(--accent); }
+  .thumbInsertion {
+    position:absolute; z-index:3; pointer-events:none; border-radius:3px;
+    color:var(--ws-accent,var(--accent)); background:currentColor; transform:translateY(-50%);
+  }
+  .thumbInsertion.vertical { transform:translateX(-50%); }
+  .thumbInsertion::before, .thumbInsertion::after {
+    content:''; position:absolute; width:7px; height:7px; border-radius:50%; background:currentColor;
+  }
+  .thumbInsertion::before { top:-2px; left:-2px; }
+  .thumbInsertion::after { bottom:-2px; right:-2px; }
   .thumb img, .thumb canvas, .thumb .blankThumb {
     width: 100%; display: block; background: #fff; border-radius: 3px;
     box-shadow: var(--shadow-thumb); margin-inline: auto;

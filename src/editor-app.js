@@ -7,6 +7,7 @@ import { fragmentStroke, fragmentStrokeBounds, applyFragmentStrokes, cropFragmen
 import { createDrawingController } from './ui/editor/drawing-controller.js';
 import { readThemePreferences, applyThemePreferences, isThemeStorageEvent } from './ui/theme-preferences.js';
 import { startPageMarquee } from './ui/editor/page-marquee.js';
+import { bindThumbnailDrop } from './ui/editor/thumbnail-drop.js';
 'use strict';
 import {
   ARROW_HEAD_SIZE_MAX, ARROW_HEAD_SIZE_MIN,
@@ -32,6 +33,7 @@ import {
 import { createStartupReveal, waitForStartupContentReady } from './core/startup-guard.js';
 import { createEditorTutorial } from './ui/editor/tutorial.js';
 import { createToolbarDisplayController } from './ui/editor/toolbar-display.js';
+import { createDropdownWheel } from './ui/editor/dropdown-scroll.js';
 import {
   markChanged, markSaved, restoreSaveCheckpoint, snapshotSaveCheckpoint,
 } from './core/history-dirty.js';
@@ -44,6 +46,12 @@ import {
   syncAttachedArrow, syncPageConnectors,
 } from './core/shape-connectors.js';
 import { createSettingsAdapter } from './adapters/settings-adapter.js';
+import { mountWorkspaces } from './ui/workspaces.js';
+import { createOfficeRibbon } from './ui/office-ribbon.js';
+import { mountWorkspaceOutline } from './ui/workspace-outline.js';
+import { mountWorkspaceInspector } from './ui/workspace-inspector.js';
+import { mountWorkspaceOutput } from './ui/workspace-output.js';
+import { mountWorkspaceActions } from './ui/workspace-actions.js';
 import { createSessionRepository } from './adapters/indexeddb-session-repository.js';
 import { createFontCacheRepository } from './adapters/indexeddb-font-cache.js';
 import { createBrowserFileAdapter } from './adapters/browser-file-adapter.js';
@@ -59,6 +67,7 @@ import {
   createAlignedSubsetFontkit, createFontRegistry, createPdfLibAdapter,
 } from './adapters/pdf-lib-font-adapter.js';
 import { createPdfiumAdapter, readPdfiumFontName } from './adapters/pdfium-adapter.js';
+import { originalOutlineLimit, outlineSelection, positionOriginalOutline, denseOriginalHit, readOriginalPathStyle } from './features/original-editor/object-outlines.js';
 import { createWindowTransferAdapter } from './adapters/window-transfer.js';
 import { createWindowPeerAdapter } from './adapters/window-peer-adapter.js';
 import { createEditorStore } from './state/editor-store.js';
@@ -74,7 +83,7 @@ import { createThumbnailWorkerController } from './rendering/thumbnail-worker-co
 import { THUMBNAIL_PREPASS_WORKER_SOURCE } from './workers/thumbnail-prepass-worker.js?source';
 import { createPageRenderer, readingQuality } from './rendering/page-renderer.js';
 import { createTiledPageRenderer } from './rendering/tiled-page-renderer.js';
-import { createThumbnailRenderer } from './rendering/thumbnail-renderer.js';
+import { createThumbnailRenderer, organizerPixelWidth } from './rendering/thumbnail-renderer.js';
 import { createPageOrganizerFeature } from './features/page-organizer/page-organizer.js';
 import { createDocumentModelFeature } from './features/documents/document-model.js';
 import { createMergeOpenDocumentsController } from './ui/editor/merge-open-documents-controller.js';
@@ -84,7 +93,8 @@ import { createCropResizeFeature } from './features/crop-resize/crop-resize.js';
 import { createUnlockFeature } from './features/unlock/unlock-document.js';
 import { createEditorDocumentTools } from './features/document-tools/editor-document-tools.js';
 import { createPrintDialogController } from './ui/editor/print-dialog-controller.js';
-import { originalPrintBytes, copyOutputPages, embedResizedOutputPages, canvasImageBlob, drawCanvasRgb, createRasterOutputFeature } from './features/print-export/output-preparation.js';
+import { createPageTransfer } from './features/print-export/pdf-page-transfer.js';
+import { originalPrintBytes, canvasImageBlob, drawCanvasRgb, createRasterOutputFeature } from './features/print-export/output-preparation.js';
 import { createParallelPrintFeature } from './features/print-export/parallel-print.js';
 import { PRINT_RASTER_WORKER_SOURCE } from './workers/print-raster-worker.js?source';
 import { createPrintExportFeature } from './features/print-export/print-export.js';
@@ -96,7 +106,7 @@ import { createImageHandlingFeature } from './features/image-handling/image-hand
 import { wrapPageShadings } from './features/original-editor/clipboard-shadings.js';
 import { spreadsheetRows } from './features/original-editor/spreadsheet-rows.js';
 import { copyMarkupAnnotations } from './features/original-editor/clipboard-selection.js';
-import { pdfObjectBounds, transformPdfObject, importPageObjects, pageObjectTypes } from './features/original-editor/object-bounds.js';
+import { createPdfObjectBounds, pdfObjectBounds, transformPdfObject, importPageObjects, pageObjectTypes } from './features/original-editor/object-bounds.js';
 import { readOriginalTextFace, installedTextFace, sourceCovers } from './features/original-editor/pdf-text-face.js';
 import { readPageGlyphFonts } from './features/original-editor/page-glyph-fonts.js';
 import { preservePrintRules } from './features/print-export/vector-rules.js';
@@ -124,7 +134,7 @@ import { createContextPasteState, positionContextMenu } from './ui/editor/contex
 import { createPointerGestureRouter } from './ui/editor/pointer-gesture-router.js';
 import { createRegionFragmentView } from './rendering/region-fragment-view.js';
 import { createViewportZoom } from './ui/editor/viewport-zoom.js';
-import { createViewportScrollSpace } from './ui/editor/viewport-scroll-space.js';
+import { createViewportScrollSpace, pageFitRect } from './ui/editor/viewport-scroll-space.js';
 import { createDialogHost } from './ui/editor/dialog-host.js';
 import { bindMobileToolbarGesture } from './ui/editor/mobile-toolbar-gesture.js';
 import { readPcFonts, pcWritingFonts, sfntFace, embeddingFlags, pcFontWorkerSource, retainPcFontMetadata } from './adapters/pc-fonts.js';
@@ -404,7 +414,65 @@ const DEFAULT_KEYS = {
   connectArrow:{ key: 'a', ctrl: false, alt: false, shift: false },
   regionCopy:  { key: 'c', ctrl: false, alt: true,  shift: false },  
   multiPick:   { key: 'm', ctrl: false, alt: false, shift: false },  
+  workspaceTools: { key: 'F5', ctrl: false, alt: false, shift: false },
+  inspector:      { key: 'F6', ctrl: false, alt: false, shift: false },
+  inspectorFold:  { key: 'F6', ctrl: false, alt: false, shift: true },
+  topToolbar:     { key: 'F7', ctrl: false, alt: false, shift: false },
 };
+// The settings rows, toolbar hints and command dispatcher use the same actions.
+const WORKSPACE_KEYS = {
+  fileMenu: ['Alt+F', '파일 메뉴', 'File menu'],
+  openFile: ['Ctrl+O', '파일 열기', 'Open PDF'],
+  organize: ['Ctrl+Shift+P', '페이지 정리', 'Organize pages'],
+  clearPages: ['Ctrl+Shift+A', '페이지 정리 · 선택 해제', 'Organize pages · Clear selection'],
+  resizePages: ['Alt+S', '페이지 정리 · 크기 변경', 'Organize pages · Resize'],
+  printPages: ['Alt+P', '페이지 정리 · 선택 인쇄', 'Organize pages · Print selection'],
+  merge: ['Ctrl+M', 'PDF 병합', 'Merge PDFs'],
+  blankPage: ['Ctrl+Shift+B', '빈 페이지 추가', 'Add blank page'],
+  extractPages: ['Ctrl+Shift+E', '선택한 페이지 추출', 'Extract selected pages'],
+  convert: ['Ctrl+Shift+D', '문서 변환', 'Convert document'],
+  images: ['Alt+I', '이미지 내보내기', 'Export images'],
+  selectTool: ['V', '선택 도구', 'Select tool'],
+  shapeLine: ['Shift+L', '직선 그리기', 'Draw line'],
+  shapeArrow: ['Shift+A', '화살표 그리기', 'Draw arrow'],
+  shapeTriangle: ['Shift+T', '삼각형 그리기', 'Draw triangle'],
+  shapeStar: ['Shift+S', '별 그리기', 'Draw star'],
+  shapePolyline: ['Shift+P', '연결선 그리기', 'Draw polyline'],
+  lockPdf: ['Ctrl+Shift+L', 'PDF 암호 설정', 'Set PDF password'],
+  unlockPdf: ['Ctrl+Shift+U', 'PDF 암호 해제', 'Remove PDF password'],
+  fitPage: ['Ctrl+0', '화면 맞춤', 'Fit page'],
+  scrollView: ['Alt+1', '연속 스크롤 보기', 'Continuous view'],
+  singleView: ['Alt+2', '한 장 보기', 'Single page view'],
+  doubleView: ['Alt+3', '두 장 보기', 'Two page view'],
+  prevPage: ['Alt+PageUp', '이전 페이지', 'Previous page'],
+  nextPage: ['Alt+PageDown', '다음 페이지', 'Next page'],
+  appearance: ['Alt+T', '테마와 작업 환경', 'Theme and workspace'],
+  language: ['Alt+L', '언어 선택', 'Language'],
+  preferences: ['Ctrl+,', '설정', 'Settings'],
+  officeFold: ['Ctrl+F1','Office · 리본 접기/펼치기','Office · Toggle ribbon'],
+  officeHome: ['Alt+H','Office · 홈','Office · Home'],
+  officeEdit: ['Alt+E','Office · 편집','Office · Edit'],
+  officeComment: ['Alt+N','Office · 주석','Office · Comment'],
+  officePages: ['Alt+G','Office · 페이지','Office · Pages'],
+  officeConvert: ['Alt+V','Office · 변환','Office · Convert'],
+  officeView: ['Alt+W','Office · 보기','Office · View'],
+  officeHelp: ['F1','Office · 도움말','Office · Help'],
+  officeGuide: ['Alt+F1','Office · 사용 안내','Office · User guide'],
+  officeKeys: ['Ctrl+Alt+K','Office · 단축키 설정','Office · Keyboard shortcuts'],
+  officeLicense: ['Ctrl+Alt+L','Office · 라이선스','Office · Licenses'],
+  officePan: ['H','Office · 손 도구','Office · Hand tool'],
+  officeImage: ['Ctrl+Shift+I','Office · 이미지 삽입','Office · Insert image'],
+  officeInsert: ['Ctrl+Alt+I','Office · PDF 삽입','Office · Insert PDF'],
+  officeRemove: ['Alt+Delete','Office · 선택한 쪽 삭제','Office · Remove selected pages'],
+  officeCrop: ['Ctrl+Shift+K','Office · 페이지 자르기','Office · Crop pages'],
+  officeOCR: ['Alt+O','Office · 문자 인식','Office · OCR'],
+  officeMarker: ['Shift+H','Office · 형광펜','Office · Highlighter'],
+  officeEraser: ['Shift+E','Office · 지우개','Office · Eraser'],
+};
+for(const [action,[keys]] of Object.entries(WORKSPACE_KEYS)){
+  const parts=keys.split('+'), key=parts.pop();
+  DEFAULT_KEYS[action]={key:key.length===1?key.toLowerCase():key,ctrl:parts.includes('Ctrl'),alt:parts.includes('Alt'),shift:parts.includes('Shift')};
+}
 const RESERVED_COMBOS = ['Ctrl+T', 'Ctrl+N', 'Ctrl+Shift+W', 'Ctrl+Shift+T',
   'Ctrl+Shift+N', 'Ctrl+Shift+Q', 'Ctrl+F4', 'F11', 'Alt+F4'];
 
@@ -418,14 +486,28 @@ applyTheme(false);
 let keymap = JSON.parse(JSON.stringify(DEFAULT_KEYS));
 try {
   const s = settings.get('keymap');
-  if (s) {
-    const stored = JSON.parse(s);
+  const oldThumbs = !s && settings.get('thumbsKey');
+  if (s || oldThumbs) {
+    const stored = s ? JSON.parse(s) : { thumbs: JSON.parse(oldThumbs) };
+    const matches = (a,b) => a?.key?.toLowerCase() === b.key.toLowerCase() &&
+      a.ctrl === b.ctrl && a.alt === b.alt && a.shift === b.shift;
+    const taken = binding => Object.keys(DEFAULT_KEYS).some(id => matches(stored[id],binding));
+    // Old settings saved the entire map, including defaults the user never changed.
+    if (!stored.panelKeysVersion) {
+      for (const [act,key] of Object.entries({workspaceTools:'F8', inspector:'F9', topToolbar:'F8'})) {
+        const previous = {key,ctrl:false,alt:false,shift:act==='topToolbar'};
+        if (matches(stored[act],previous) && !taken(DEFAULT_KEYS[act])) delete stored[act];
+      }
+    }
     for (const act of Object.keys(DEFAULT_KEYS)) if (stored[act]) keymap[act] = stored[act];
+    // Existing user assignments take precedence over newly introduced defaults.
+    for (const act of ['workspaceTools','inspector','inspectorFold','topToolbar',...Object.keys(WORKSPACE_KEYS)]) {
+      if (!stored[act] && taken(DEFAULT_KEYS[act])) delete keymap[act];
+    }
     const close = keymap.closeTab;
     if (!stored.closeTabVersion && close.key.toLowerCase() === 'q' && close.ctrl && !close.alt && !close.shift)
       keymap.closeTab = { ...DEFAULT_KEYS.closeTab };
   }
-  else { const old = settings.get('thumbsKey'); if (old) keymap.thumbs = JSON.parse(old); }
 
   if (keymap.editMode && (keymap.editMode.alt || keymap.editMode.ctrl) && keymap.editMode.key === 'e')
     keymap.editMode = { key: 'e', ctrl: false, alt: false, shift: false };
@@ -447,7 +529,8 @@ function updateBtnTitles() {
   $('btnDraw').title = '그리기 (' + comboStr(keymap.draw) + ')';
   $('btnShape').title = '도형 삽입 (사각형 ' + comboStr(keymap.shapeRect) + ' · 타원 ' + comboStr(keymap.shapeCircle) + ')';
   $('btnConnectArrow').title = '연결 화살표 (' + comboStr(keymap.connectArrow) + ')';
-  $('btnSearch').title = '검색 (Ctrl+F)';
+  $('btnRegion').title = uiText('범위 복사') + ' (' + comboStr(keymap.regionCopy) + ')';
+  $('btnSearch').title = Object.values(keymap).some(c=>c && comboStr(c)==='Ctrl+F') ? '검색' : '검색 (Ctrl+F)';
 }
 const comboMatch = (e, c, physicalKey = false) =>
   (e.key.toLowerCase() === c.key.toLowerCase() || (physicalKey && e.code === 'Key' + c.key.toUpperCase())) &&
@@ -461,6 +544,10 @@ const requestBootReveal = createStartupReveal({
   cancelFrame: id => cancelAnimationFrame(id),
   reveal: () => window.dispatchEvent(new Event('pdf-editor-dismiss-boot-splash')),
 });
+function selectionControl(button) {
+  if (!button.closest('[data-wi-docked]')) return button;
+  return document.querySelector('#workspaceInspector [data-wi-source="' + button.id + '"]') || button;
+}
 const fontPickerController = createFontPicker({
   catalog: fontCatalog,
   fonts: FONTS,
@@ -469,6 +556,7 @@ const fontPickerController = createFontPicker({
     { select: $('stFont'), button: $('stFontButton'), label: $('stFontLabel') },
   ],
   panel: $('fontPicker'),
+  getAnchor: ({button}) => selectionControl(button),
   searchInput: $('fontPickerSearch'),
   categorySelect: $('fontPickerCategory'),
   list: $('fontPickerList'),
@@ -902,6 +990,7 @@ function newDoc(name) {
   return documentModel.createDocument(++docSeq, name);
 }
 function resetTransientEditState() {
+  if (document.body.classList.contains('officePan')) clearSpacePan();
   stopDrawing();
   try { deselectText(true); } catch {}     
   try { origClearSel(); } catch {}         
@@ -1293,6 +1382,9 @@ function sweepSources() {
     thumbnailCoordinator.invalidateSource(id);
     displayPainter.invalidateSource(id);
     sources.delete(id); libDocCache.delete(id);
+    for (const key of origCache.keys()) {
+      if (key.startsWith(id + ':')) { origCache.delete(key); annotCache.delete(key); }
+    }
   }
 }
 let srcSweepTimer = null;
@@ -1909,11 +2001,11 @@ async function openFiles(files, append) {
           const openedPdf = await openPdfBytesInteractive(source.bytes, f.name);
           const bytes = openedPdf.bytes, pdoc = openedPdf.pdoc;  
           if (desktopViewMode && !editorStore.activeDocument && !openedPdf.openedWithPassword)
-            openingReader = startOpeningReader(viewer, pdoc, preview, uiText);
+            openingReader = startOpeningReader(viewer, pdoc, preview, uiText, pageFitRect);
           if (desktopViewMode && !editorStore.activeDocument && !backgroundPreviewPaused && !sidebar.classList.contains('hidden')) {
             openingSource = pdoc;
             openingThumbs = startOpeningThumbnails(sidebar, pdoc, number => {
-              openingReader ??= startOpeningReader(viewer, pdoc, preview, uiText);
+              openingReader ??= startOpeningReader(viewer, pdoc, preview, uiText, pageFitRect);
               openingReader.show(number);
             }, preview && !pdoc.isPureXfa && !openedPdf.openedWithPassword
               ? pdoc.getFieldObjects().then(fields => fields ? null : preview, () => null) : null);
@@ -2171,7 +2263,7 @@ viewer.addEventListener('scroll', () => {
 }, { passive: true });
 function updateCurrentPage() {
   if (viewMode !== 'scroll') return;  
-  const vr = viewer.getBoundingClientRect();
+  const vr = pageFitRect(viewer);
   let best = -1, bestVis = 0;
   for (const w of viewer.querySelectorAll('.pageWrap')) {
     const r = w.getBoundingClientRect();
@@ -2198,6 +2290,7 @@ function markCurrentThumb() {
 
 const thumbnailCoordinator = createThumbnailCoordinator({
   sidebar,
+  sidebarPixelWidth: THUMB_RENDER_MAX,
   renderThumbnail: (element, cachedOnly) => renderThumbCanvas(element, cachedOnly),
   onNear: measureVisibleThumb,
   mainRenderPending: () => printPreparing || rasterPreparing || performance.now() < deferThumbnailsUntil || renderCoordinator.busy || renderCoordinator.size > 0,
@@ -2233,7 +2326,9 @@ const displayPainter = createDisplayPainter({
   getWasmBinary: () => pdfiumAdapter.getWasmBinary(),
   supported: typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined',
   createWorker: () => {
-    const url = URL.createObjectURL(new Blob([configureFontWorker('const averageRasterPixels = ' + averageRasterPixels.toString() + ';\n' + DISPLAY_RASTER_WORKER_SOURCE)], { type: 'text/javascript' }));
+    const bounds = 'const imageObjectBounds = (' + createPdfObjectBounds.toString() + ')();\n';
+    const pathStyle = 'const readPathStyle = ' + readOriginalPathStyle.toString() + ';\n';
+    const url = URL.createObjectURL(new Blob([configureFontWorker(bounds + 'const averageRasterPixels = ' + averageRasterPixels.toString() + ';\n' + pathStyle + DISPLAY_RASTER_WORKER_SOURCE)], { type: 'text/javascript' }));
     try { return new Worker(url, { type: 'module' }); }
     finally { URL.revokeObjectURL(url); }
   },
@@ -2364,7 +2459,8 @@ async function renderPageCanvas(wrap) {
 }
 
 function openingRasterSize(width, height) {
-  const fit = Math.min((viewer.clientWidth - 24) / width, (viewer.clientHeight - 52) / height);
+  const frame = pageFitRect(viewer);
+  const fit = Math.min((frame.width - 24) / width, (frame.height - 52) / height);
   const zoom = Math.min(50, Math.max(.25, fit));
   const scale = fit > 0 && viewMode !== 'double' ? zoom * Math.min(1.5, window.devicePixelRatio || 1) : 512 / Math.max(width, height);
   const bounded = Math.min(scale, 1100 / Math.max(width, height));
@@ -2483,6 +2579,11 @@ const parallelPrint = createParallelPrintFeature({
 const thumbnailRenderer = createThumbnailRenderer({
   getPageAt: index => editorStore.pages[index],
   maxPixelWidth: THUMB_RENDER_MAX,
+  getPixelWidth(image, page, viewport) {
+    if (!document.documentElement.hasAttribute('data-ws-pages')) return THUMB_RENDER_MAX;
+    const aspect = viewport ? viewport.width / viewport.height : page._w1 / page._h1;
+    return organizerPixelWidth(image.clientWidth, image.clientHeight, aspect || Infinity, window.devicePixelRatio, THUMB_RENDER_MAX);
+  },
   getPageRaster: (page, index) => {
     const wrap = document.getElementById('pg' + index);
     if (wrap?.dataset.rendered === renderKey(page) && !wrap._tiles && !wrap.querySelector('.origSprite'))
@@ -2498,7 +2599,7 @@ const thumbnailRenderer = createThumbnailRenderer({
   isScrolling: () => thumbnailCoordinator.scrolling,
   paintPage: async (page, canvas, scale, dpr, hook) => {
     const index = editorStore.pages.indexOf(page);
-    if (index >= 0 && Math.abs(index - editorStore.currentPage) <= 4 &&
+    if (!document.documentElement.hasAttribute('data-ws-pages') && index >= 0 && Math.abs(index - editorStore.currentPage) <= 4 &&
         sources.get(page.src)?.bytes?.length >= 2 * 1024 * 1024 && await displayPainter.usesNative(page) &&
         await pageRenderer.paintReadingThumbnail(page, index, canvas, scale, hook)) return;
     return displayPainter.paintThumbnail(page, canvas, scale, dpr, hook);
@@ -2951,6 +3052,7 @@ function positionMarks(wrap, p) {
       applyObjRotation(m, t);
       m.addEventListener('dblclick', ev => { ev.stopPropagation(); if (ev.ctrlKey) return; selectMark(k, t, m); startMarkEdit(m); });
       m.addEventListener('keydown', ev => {
+        if (/^F\d{1,2}$/.test(ev.key)) return;
         ev.stopPropagation();
         if (ev.key === 'Escape') { ev.preventDefault(); commitMarkEdit(m); }
       });
@@ -4260,19 +4362,6 @@ viewer.addEventListener('click', e => {
   }
   onPageClick(e, wrap, +wrap.dataset.k);
 });
-const thumbClearDragCls = t => t.classList.remove('dragover-before', 'dragover-after', 'dragover-left', 'dragover-right');
-function sameThumbRow(a, b) {
-  if (!a || !b) return false;
-  const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
-  return ra.top < rb.bottom && rb.top < ra.bottom;
-}
-function thumbFlowHoriz(t) {
-  return sameThumbRow(t, t.previousElementSibling) || sameThumbRow(t, t.nextElementSibling);
-}
-function thumbDropBefore(t, ev) {
-  const r = t.getBoundingClientRect();
-  return thumbFlowHoriz(t) ? ev.clientX < r.left + r.width / 2 : ev.clientY < r.top + r.height / 2;
-}
 sidebar.addEventListener('click', e => {
   const t = e.target.closest('.thumb');
   if (!t) return;
@@ -4285,26 +4374,7 @@ sidebar.addEventListener('click', e => {
     gotoPage(k + 1);
   }
 });
-sidebar.addEventListener('dragstart', e => {
-  const t = e.target.closest('.thumb');
-  if (!t) return;
-  e.dataTransfer.setData('text/plain', t.dataset.k);
-  e.dataTransfer.effectAllowed = 'move';
-});
-sidebar.addEventListener('dragover', e => {
-  if ([...e.dataTransfer.types].includes('Files')) return;  
-  const t = e.target.closest('.thumb');
-  if (!t) return;
-  e.preventDefault();
-  const before = thumbDropBefore(t, e), horiz = thumbFlowHoriz(t);
-  thumbClearDragCls(t);
-  t.classList.add(horiz ? (before ? 'dragover-left' : 'dragover-right')
-                        : (before ? 'dragover-before' : 'dragover-after'));
-});
-sidebar.addEventListener('dragleave', e => {
-  const t = e.target.closest('.thumb');
-  if (t) thumbClearDragCls(t);
-});
+bindThumbnailDrop(sidebar, () => editorStore.pages, movePages);
 let sbScrollV = 0, sbScrollRaf = null;
 function sbScrollLoop() {
   if (!sbScrollV) { sbScrollRaf = null; return; }
@@ -4324,16 +4394,6 @@ sidebar.addEventListener('dragover', e => {
     if (ev !== 'dragleave' || !sidebar.contains(e.relatedTarget)) sbScrollV = 0;
   }));
 window.addEventListener('dragend', () => { sbScrollV = 0; });
-sidebar.addEventListener('drop', e => {
-  if ([...e.dataTransfer.types].includes('Files')) return;  
-  const t = e.target.closest('.thumb');
-  if (!t) return;
-  e.preventDefault();
-  const from = +e.dataTransfer.getData('text/plain');
-  const before = thumbDropBefore(t, e);
-  thumbClearDragCls(t);
-  if (Number.isInteger(from) && editorStore.pages[from]) movePages(from, +t.dataset.k + (before ? 0 : 1));
-});
 
 function refreshThumbSelection() {
   sidebar.querySelectorAll('.thumb').forEach(t => {
@@ -4387,16 +4447,15 @@ function rememberPageView() {
   const index = baseOfCurrent(), page = editorStore.pages[index];
   if (!page || !editorStore.activeDocument?.fitDone) return;
   const center = viewportZoom.capturePageCenter(document.getElementById('pg' + index));
-  if (center) viewsForPage(page)[viewMode] = { ...center, fitWidth: editorStore.fitWidth };
+  // Pages remember their reading position. Zoom and width fitting belong to the document.
+  if (center) viewsForPage(page)[viewMode] = center;
 }
 function restorePageView() {
   const index = baseOfCurrent();
   const saved = pageViews.get(editorStore.pages[index])?.[viewMode];
   const wrap = document.getElementById('pg' + index);
   if (!saved || !wrap) return false;
-  cancelPendingViewFit();
   viewportZoom.restorePageCenter(wrap, saved);
-  editorStore.fitWidth = saved.fitWidth;
   return true;
 }
 function gotoPage(n, { restore = true, fromBottom = false } = {}) {
@@ -4463,6 +4522,7 @@ function setZoom(z, initialFit = false) {
 }
 
 const viewportZoom = createViewportZoom({
+  pageFitRect,
   viewer, getZoom: () => editorStore.zoom, getDocument: () => editorStore.activeDocument,
   applyZoom: setZoom,
   settleZoom: () => pageRenderer.finishZoom(),
@@ -4511,7 +4571,8 @@ async function doFitPage(center = false) {
   }
   if (revision !== viewFitRevision || doc !== editorStore.activeDocument || mode !== viewMode) return;
   if (center && editorStore.currentPage !== k) return;
-  const availW = viewer.clientWidth - 24, availH = viewer.clientHeight - 52;
+  const frame = pageFitRect(viewer);
+  const availW = frame.width - 24, availH = frame.height - 52;
   setZoom(Math.min((availW - gap) / w, availH / h), !doc?.fitDone);
   editorStore.fitWidth = false;  
   if (center) {
@@ -4520,11 +4581,11 @@ async function doFitPage(center = false) {
       .filter(wrap => +wrap.dataset.k === base || (mode === 'double' && +wrap.dataset.k === base + 1))
       .map(wrap => wrap.getBoundingClientRect());
     if (rects.length) {
-      const view = viewer.getBoundingClientRect();
+      const view = pageFitRect(viewer);
       const left = Math.min(...rects.map(rect => rect.left)), right = Math.max(...rects.map(rect => rect.right));
       const top = Math.min(...rects.map(rect => rect.top)), bottom = Math.max(...rects.map(rect => rect.bottom));
-      viewer.scrollLeft += (left + right) / 2 - view.left - viewer.clientWidth / 2;
-      viewer.scrollTop += (top + bottom) / 2 - view.top - viewer.clientHeight / 2;
+      viewer.scrollLeft += (left + right) / 2 - view.left - view.width / 2;
+      viewer.scrollTop += (top + bottom) / 2 - view.top - view.height / 2;
     }
   }
 }
@@ -4535,7 +4596,7 @@ async function doFitWidth() {
   const revision = viewFitRevision, doc = editorStore.activeDocument, mode = viewMode;
   const pagesToFit = [...editorStore.pages];
   const k = Math.min(editorStore.currentPage, pagesToFit.length - 1);
-  const avail = viewer.clientWidth - 24;    
+  const avail = pageFitRect(viewer).width - 24;
   let fittedZoom, maxW = 0;
   if (mode === 'scroll') {
     const vp = await getViewport(pagesToFit[k], 1);  
@@ -4974,6 +5035,7 @@ function positionTextBar(anchorEl) {
   if (!el) return;
   const bar = $('textBar');
   bar.style.display = 'flex';
+  if (bar.hasAttribute('data-wi-docked')) return;
   if (barManual) {
     if (Number.isFinite(barManual.pinX) && Number.isFinite(barManual.pinY)) {
       applyBarPinAnchor(barManual);
@@ -5142,6 +5204,7 @@ function applyShapeTextPinAnchor(anchor) {
 
 function positionShapeTextBar() {
   const bar = $('shapeTextBar');
+  if (bar.hasAttribute('data-wi-docked')) return;
   if (bar.style.display === 'none' || !selText || !isConnectableShape(selText.obj) ||
       selText.obj.text === undefined) return;
   if (shapeTextBarManual?.pinX !== undefined) {
@@ -5300,6 +5363,7 @@ function startShapeTextEdit(mark) {
     refreshShapeTextLiveState(mark);
   };
   editor.onkeydown = event => {
+    if (/^F\d{1,2}$/.test(event.key)) return;
     event.stopPropagation();
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -5470,7 +5534,15 @@ $('tbSize').addEventListener('wheel', e => {
   $('tbSize').value = v;
   applyTextStyle('size', v);
 }, { passive: false });
-$('tbColor').addEventListener('click', () => openPalette('tbColor', c => applyTextStyle('color', c)));
+const colorActions = {
+  tbColor: color => applyTextStyle('color', color),
+  stColor: color => applyShapeTextStyle('color', color),
+  tbStroke: color => applyShapeStyle(o => o.stroke = color),
+  tbFill: color => applyShapeStyle(o => { o.fill = color; $('tbFillOn').checked = true; }),
+};
+for (const [id, apply] of Object.entries(colorActions)) {
+  $(id).addEventListener('click', () => openPalette(id, apply));
+}
 $('tbColorOp').addEventListener('change', () => applyTextStyle('colorOp', +$('tbColorOp').value / 100));
 $('tbAlign').addEventListener('change', () => applyTextStyle('align', $('tbAlign').value));
 $('tbValign').addEventListener('change', () => {
@@ -5550,8 +5622,6 @@ $('stSize').addEventListener('wheel', event => {
   $('stSize').value = value;
   applyShapeTextStyle('size', value);
 }, { passive: false });
-$('stColor').addEventListener('click', () =>
-  openPalette('stColor', color => applyShapeTextStyle('color', color)));
 $('stColorOp').addEventListener('change', () =>
   applyShapeTextStyle('colorOp', +$('stColorOp').value / 100));
 $('stColorOp').addEventListener('wheel', event => {
@@ -5646,7 +5716,6 @@ wheelAdjust('tbArrowHead', direction => {
   applyShapeStyle(object => { if (object.type === 'arrow') object.arrowHeadSize = value; });
 });
 
-$('tbStroke').addEventListener('click', () => openPalette('tbStroke', c => applyShapeStyle(o => o.stroke = c)));
 $('tbStrokeOp').addEventListener('change', () => applyShapeStyle(o => o.strokeOp = +$('tbStrokeOp').value / 100));
 $('tbInkBrush').addEventListener('change', () => applyShapeStyle(object => {
   if (object.type === 'ink') object.brush = $('tbInkBrush').value;
@@ -5666,7 +5735,6 @@ $('tbFillOn').addEventListener('change', () => applyShapeStyle(o => {
   o.fill = $('tbFillOn').checked ? getCol('tbFill') : '';
   if (!o.fill && o.strokeOn === false) { o.strokeOn = true; $('tbStrokeOn').checked = true; }
 }));
-$('tbFill').addEventListener('click', () => openPalette('tbFill', c => applyShapeStyle(o => { o.fill = c; $('tbFillOn').checked = true; })));
 $('tbFillOp').addEventListener('change', () => applyShapeStyle(o => o.fillOp = +$('tbFillOp').value / 100));
 $('tbLineCap').addEventListener('change', () => {
   const value = $('tbLineCap').value === 'square' ? 'square' : 'round';
@@ -5770,18 +5838,40 @@ function addPalRecent(c) {
 }
 
 let palDragged = false;  
+function stepPaletteColor(button, direction) {
+  if (colorSample) return;
+  const id = button.id, ink = id === 'inkColor';
+  const apply = ink ? drawingController.applyColor : colorActions[id];
+  if (!apply) return;
+  const defaults = ink ? Object.values(INK_BRUSHES).map(brush => brush.color) : [];
+  const colors = [...new Set([...defaults, ...PALETTE, ...palRecent])];
+  const current = colors.indexOf(getCol(id)?.toLowerCase());
+  const next = current < 0 ? (direction > 0 ? 0 : colors.length - 1) : current + direction;
+  const color = colors[next];
+  if (!color) return;
+  if (!ink) setCol(id, color);
+  apply(color);
+  if (palTarget?.btnId === id && $('palPicker').style.display !== 'none') syncPicker();
+}
 function openPalette(btnId, apply, { recordHistory = true } = {}) {
   const pop = $('palettePop');
   if (pop.style.display === 'block' && palTarget && palTarget.btnId === btnId) { closePalette(); return; }  
   palTarget = { btnId, apply, recordHistory };
   palDragged = false;
   pop.style.display = 'block';
+  pop.scrollTop = 0;
   positionPalette();
   if ($('palPicker').style.display !== 'none') syncPicker();  
 }
 function positionPalette() {
   if (!palTarget) return;
   const pop = $('palettePop');
+  const panel = pop.closest('.wi-content');
+  if (panel) {
+    const bottom = pop.getBoundingClientRect().bottom - panel.getBoundingClientRect().bottom;
+    if (bottom > 0) panel.scrollTop += bottom + 10;
+    return;
+  }
   pop.style.visibility = 'hidden';
   const pw = pop.offsetWidth, ph = pop.offsetHeight;
   const r = $(palTarget.btnId).getBoundingClientRect();
@@ -5897,7 +5987,9 @@ $('palCustom').onclick = () => {
   $('palCustom').textContent = show ? '🎨 직접 선택 닫기' : '🎨 직접 선택…';
   if (show) {
     syncPicker();
-    if (!palDragged) positionPalette();  
+    if (!palDragged) positionPalette();
+    const pop = $('palettePop');
+    pop.scrollTop = pop.scrollHeight;
   }
 };
 $('palSV').addEventListener('pointerdown', e => {
@@ -5936,8 +6028,9 @@ $('palDrag').addEventListener('mousedown', e => {
   window.addEventListener('mouseup', up);
 });
 document.addEventListener('mousedown', e => {
-  if ($('palettePop').style.display === 'block' &&
-      !e.target.closest('#palettePop') && !e.target.closest('.swBtn')) closePalette();
+  const pop = $('palettePop');
+  if (pop.style.display !== 'block' || pop.closest('#workspaceInspector')?.contains(e.target)) return;
+  if (!e.target.closest('#palettePop,.swBtn')) closePalette();
 }, true);
 
 let connectorPickMode = false;
@@ -6020,8 +6113,14 @@ function handleShapeButton(ev) {
   const r = ev.currentTarget.getBoundingClientRect();
   const mobile = matchMedia('(max-width: 768px)').matches;
   m.style.display = mobile ? 'grid' : 'block';
-  m.style.left = r.left + 'px';
-  m.style.top = (mobile ? ev.currentTarget.closest('#toolbar').getBoundingClientRect().bottom : r.bottom + 4) + 'px';
+  m.scrollTop = m.scrollLeft = 0;
+  const tools = ev.currentTarget.closest('#wsTools');
+  const vertical = tools && getComputedStyle(tools).flexDirection === 'column';
+  const below = r.bottom + 5;
+  const top = vertical ? r.top : (below + m.offsetHeight <= innerHeight - 6 ? below : r.top - m.offsetHeight - 5);
+  const left = vertical ? tools.getBoundingClientRect().right + 5 : r.left;
+  m.style.left = Math.max(6, Math.min(left, innerWidth - m.offsetWidth - 6)) + 'px';
+  m.style.top = Math.max(6, Math.min(top, innerHeight - m.offsetHeight - 6)) + 'px';
   ev.stopPropagation();
 }
 function stopShapeDraft() {
@@ -7194,6 +7293,7 @@ function deleteSelText() {
 
 document.addEventListener('pointerdown', e => {
   if (e.pointerType !== 'touch' || !selText) return;
+  if (e.target.closest('#workspaceInspector,#wsQuickActions,#wsCommandPalette')) return;
   if (e.target.closest('#btnMultiPick') || e.target.closest('#textBar') || e.target.closest('#shapeTextBar') ||
       e.target.closest('#fontPicker') || e.target.closest('#palettePop') || e.target.closest('#objMenu') ||
       e.target.closest('.obj') || e.target.closest('.objHandle')) return;
@@ -7203,6 +7303,7 @@ document.addEventListener('mousedown', e => {
   if (!selText) return;
   if (e.target.closest('#fontPicker') || e.target.closest('.origBox,.obj,.objHandle,#btnMultiPick,#textBar,#shapeTextBar,#palettePop,#objMenu')) return;
   if (e.ctrlKey && e.target.closest('.pageWrap')) return;
+  if (e.target.closest('#workspaceInspector,#wsQuickActions,#wsCommandPalette')) return;
   deselectText();
 }, true);
 
@@ -7229,7 +7330,7 @@ function unchangedDesktopBytes(doc) {
 async function getLibDoc(srcId) {
   if (!libDocCache.has(srcId)) {
     const s = sources.get(srcId);
-    libDocCache.set(srcId, await PDFDocument.load(s.bytes, { ignoreEncryption: true, parseSpeed: 1500 }));
+    libDocCache.set(srcId, await PDFDocument.load(s.bytes, { updateMetadata: false, ignoreEncryption: true, parseSpeed: 1500 }));
   }
   return libDocCache.get(srcId);
 }
@@ -7532,31 +7633,15 @@ async function buildPdf(pageList, printTitle) {
     }
   };
 
-  const copiedPages = await copyOutputPages(out, pageList, getLibDoc);
-  const resizedPages = await embedResizedOutputPages(out, pageList, getLibDoc);
+  const transfer = createPageTransfer(pdfLib.raw);
+  const copiedPages = await transfer.prepare(out, pageList, getLibDoc, !!printTitle);
   for (const [outputIndex, p] of pageList.entries()) {
     let outPage;
     if (p.blank) {
       outPage = out.addPage([p.blank[0], p.blank[1]]);
     } else if (p.resize) {
-      const lib = await getLibDoc(p.src);
-      const srcPage = lib.getPage(p.idx);
-      const emb = resizedPages.get(outputIndex);
       const geometry = resizedCropGeometry(p.resize, p.crop);
-      const tw = geometry.fullWidth, th = geometry.fullHeight;
-      outPage = out.addPage([geometry.width, geometry.height]);
-      const theta = (((srcPage.getRotation().angle || 0) + p.rot) % 360 + 360) % 360;  
-      const ew = emb.width, eh = emb.height;
-      const dispW = theta % 180 ? eh : ew, dispH = theta % 180 ? ew : eh;
-      const f = Math.min(tw / dispW, th / dispH);
-      const cx = (tw - dispW * f) / 2, cy = (th - dispH * f) / 2;
-      let x = cx, y = cy;
-      if (theta === 90) y = cy + dispH * f;
-      else if (theta === 180) { x = cx + dispW * f; y = cy + dispH * f; }
-      else if (theta === 270) x = cx + dispW * f;
-      x -= geometry.left;
-      y -= geometry.bottom;
-      outPage.drawPage(emb, { x, y, xScale: f, yScale: f, rotate: degrees(-theta) });
+      outPage = out.addPage(transfer.resize(copiedPages.get(outputIndex), geometry, p.rot));
     } else {
       const copied = copiedPages.get(outputIndex);
       const base = copied.getRotation().angle || 0;
@@ -7651,11 +7736,18 @@ async function buildPdf(pageList, printTitle) {
         }
       };
 
-      for (const t of p.texts) {
+      const unit = vp1?.userUnit || 1;
+      for (const original of p.texts) {
+        // Screen sizes are in points. Keep the original units in recovery data.
+        const t = unit === 1 ? original : { ...original };
+        if (unit !== 1) {
+          for (const key of ['size', 'sw', 'arrowHeadSize'])
+            if (Number.isFinite(t[key])) t[key] /= unit;
+        }
         let marked = false;
         if (t.type !== 'img' && pdfLib.raw.PDFOperator) {
           try {
-            const meta = { ...t, _m: ++markSeq };  
+            const meta = { ...original, _m: ++markSeq };
             delete meta._id; delete meta._w1;
             delete meta.clipSrc; delete meta.clipIdx; delete meta.clipBox;
             const ascii = JSON.stringify(meta).replace(/[\u007f-\uffff]/g,
@@ -8010,7 +8102,7 @@ const printDialog = createPrintDialogController({
         ctx.drawImage(content, fit.x * scale * dpr, fit.top * scale * dpr);
       }
       if (desktopViewMode && $('prColor').value === 'mono') grayscaleCanvas(canvas);
-      return { width: sheetWidth * scale, height: sheetHeight * scale };
+      return { width: sheetWidth * scale, height: sheetHeight * scale, sheetWidth, sheetHeight };
     } finally { if (content !== canvas) content.width = content.height = 0; }
   },
 });
@@ -8255,7 +8347,7 @@ function clipboardPageDto(page, references) {
 function ensureClipboardSerializeWorker() {
   if (clipboardSerializeWorker) return clipboardSerializeWorker;
   const workerUrl = URL.createObjectURL(new Blob(
-    [CLIPBOARD_SERIALIZE_WORKER_SOURCE], { type: 'text/javascript' }));
+    ['const createPageTransfer = ', createPageTransfer.toString(), ';\n', CLIPBOARD_SERIALIZE_WORKER_SOURCE], { type: 'text/javascript' }));
   const worker = new Worker(workerUrl);
   URL.revokeObjectURL(workerUrl);
   worker.onmessage = event => {
@@ -9463,6 +9555,7 @@ $('exImage').onclick = () => exportSelectedPages('img');
 $('exPdf').onclick = () => exportSelectedPages('pdf');
 
 function toggleThumbs() { sidebar.classList.toggle('hidden'); }
+function thumbnailOverlay() { return isMobileLayout() && getComputedStyle(sidebar).position === 'absolute'; }
 function updateThumbsTooltip() { $('btnThumbs').title = '썸네일 (' + comboStr(keymap.thumbs) + ')'; }
 updateThumbsTooltip();
 updateBtnTitles();
@@ -9481,7 +9574,7 @@ function syncPanelWidth(width) {
 }
 function finishPanelResize() {
   settings.set('panelW', panelW);
-  if (!isMobileLayout() && editorStore.fitWidth) doFitWidth();
+  if (!thumbnailOverlay() && editorStore.fitWidth) doFitWidth();
 }
 syncPanelWidth(panelW);
 let gripDrag = null;
@@ -9495,7 +9588,8 @@ sideGrip.addEventListener('pointerdown', event => {
 sideGrip.addEventListener('pointermove', event => {
   if (!gripDrag || event.pointerId !== gripDrag.id) return;
   event.preventDefault();
-  syncPanelWidth(gripDrag.w + event.clientX - gripDrag.x);
+  const rightSide = !thumbnailOverlay() && document.documentElement.dataset.workspace === 'tasks';
+  syncPanelWidth(gripDrag.w + (event.clientX - gripDrag.x) * (rightSide ? -1 : 1));
 });
 const endPanelResize = event => {
   if (!gripDrag || event.pointerId !== gripDrag.id) return;
@@ -9526,11 +9620,11 @@ function thumbnailPanelWidth(columns, width = thumbW) {
   return Math.min(panelMax(), Math.max(96, Math.ceil(wanted)));
 }
 function rememberThumbnailView() {
-  if (!isMobileLayout() && editorStore.activeDocument)
+  if (!thumbnailOverlay() && editorStore.activeDocument)
     documentThumbnailViews.set(editorStore.activeDocument, { thumbW, panelW });
 }
 function restoreThumbnailView(doc) {
-  if (isMobileLayout()) return;
+  if (thumbnailOverlay()) return;
   const saved = documentThumbnailViews.get(doc);
   thumbW = saved?.thumbW ?? initialThumbW;
   panelW = saved ? Math.min(panelMax(), Math.max(96, saved.panelW)) : thumbnailPanelWidth(1, thumbW);
@@ -9552,6 +9646,9 @@ sidebar.addEventListener('wheel', e => {
 
 let pendingKeys = {};
 const KEY_LABELS = {
+  ...Object.fromEntries(Object.entries(WORKSPACE_KEYS).map(([id,[,ko]])=>[id,ko])),
+  workspaceTools: '작업 도구 모음', inspector: '문서 속성 패널 표시/숨기기',
+  inspectorFold: '문서 속성 패널 접기/펼치기', topToolbar: '상단 도구 모음',
   thumbs: '썸네일 패널', thumb1: '썸네일 1열', thumb2: '썸네일 2열', thumb3: '썸네일 3열',
   fitWidth: '폭 맞춤',
   actualSize: '100%로 보기',
@@ -9560,6 +9657,17 @@ const KEY_LABELS = {
   addText: '텍스트 추가', draw: '그리기', shapeCircle: '타원 그리기', shapeRect: '사각형 그리기',
   connectArrow: '연결 화살표', regionCopy: '범위 복사', multiPick: '다중 선택'
 };
+for(const [action,[,ko,en]] of Object.entries(WORKSPACE_KEYS)){
+  const row=document.createElement('div'), label=document.createElement('label');
+  const input=document.createElement('input'), message=document.createElement('div');
+  row.className='shortcutItem'; row.dataset.act=action;
+  label.textContent=document.documentElement.lang.startsWith('en')?en:ko;
+  input.className='keycap'; input.dataset.act=action; input.readOnly=true;
+  label.htmlFor=input.id='wsKey-'+action;
+  message.className='keyConflict';
+  row.append(label,input,message);
+  document.querySelector('.setShortcutGrid').append(row);
+}
 function fillKeycaps(map) {
   document.querySelectorAll('.keycap').forEach(inp => {
     const combo = map[inp.dataset.act];
@@ -9608,8 +9716,7 @@ function switchSettingsPane(name) {
 }
 document.querySelectorAll('.setNavBtn[data-set-pane]').forEach(b => b.onclick = () => switchSettingsPane(b.dataset.setPane));
 function syncThemeOpts() {
-  $('setGlassEffect').checked = theme !== 'white' && glassEffect;
-  $('setGlassEffect').disabled = theme === 'white';
+  $('setGlassEffect').checked = glassEffect;
   document.querySelectorAll('.themeOpt').forEach(o => {
     const selected = o.dataset.theme === theme;
     o.classList.toggle('sel', selected);
@@ -9848,7 +9955,9 @@ $('setSave').onclick = () => {
   const conflicts = updateKeyConflicts();
   if (conflicts.length) { switchSettingsPane('shortcuts'); toast('⚠ 표시된 중복 단축키를 먼저 변경하세요'); return; }
   keymap = pendingKeys;
-  settings.set('keymap', JSON.stringify({ ...keymap, closeTabVersion: 2 }));
+  settings.set('keymap', JSON.stringify({ ...keymap, closeTabVersion: 2, panelKeysVersion: 2 }));
+  workspaceShell.syncShortcuts();
+  workspaceInspector.syncFoldShortcut();
   updateThumbsTooltip();
   updateBtnTitles();  
   $('setOverlay').classList.remove('show');
@@ -10372,7 +10481,7 @@ async function embedRegion(out, page, [left, bottom, right, top], angle) {
   const matrix = angle === 90 ? [0, -1, 1, 0, -bottom, right] :
     angle === 180 ? [-1, 0, 0, -1, right, top] :
     angle === 270 ? [0, 1, -1, 0, top, -left] : [1, 0, 0, 1, -left, -bottom];
-  const form = await out.embedPage(page, { left, bottom, right, top }, matrix);
+  const form = await out.embedPage(createPageTransfer(pdfLib.raw).regionSource(page), { left, bottom, right, top }, matrix);
   await form.embed();
   return form;
 }
@@ -10732,8 +10841,8 @@ function handleTextStyleShortcut(e) {
   const target = e.target;
   if (target instanceof Element &&
       (target.matches('input, textarea, select') || target.isContentEditable) &&
-      !target.closest('#textBar, #shapeTextBar') && !selText?.mark?.contains(target)) return;
-  const button = [$('stBold'), $('tbBold')].find(button => !button.disabled &&
+      !target.closest('#textBar, #shapeTextBar, #workspaceInspector [data-editor-only]') && !selText?.mark?.contains(target)) return;
+  const button = [$('stBold'), $('tbBold')].map(selectionControl).find(button => !button.disabled &&
     button.getClientRects().length && getComputedStyle(button).visibility !== 'hidden');
   if (!button) return;
   e.preventDefault(); e.stopImmediatePropagation();
@@ -10751,16 +10860,36 @@ function handleEditorShortcut(e) {
     e.preventDefault();
     return;
   }
-  if (e.target instanceof Element &&
-      (e.target.matches('input, textarea, select') || e.target.isContentEditable)) return;
+  const editingField = e.target instanceof Element &&
+    (e.target.matches('input, textarea, select') || e.target.isContentEditable);
+  if (editingField && !(/^F\d{1,2}$/.test(e.key) &&
+      e.target.closest('#workspaceInspector,#textBar,#shapeTextBar,#fontPicker,.obj'))) return;
   if (e.key !== 'Escape' && document.querySelector('.overlay.show, dialog[open]')) return;
   if (focusArea === 'sidebar' && editorStore.pages.length && isSelectAllShortcut(e)) {
     e.preventDefault(); selectAll(); return;
   }
   for (const [act, c] of Object.entries(keymap)) {
+    if (editingField && act !== 'inspector' && act !== 'inspectorFold') continue;
     if (act === 'draw' && (e.defaultPrevented || e.isComposing || e.metaKey ||
         document.querySelector('dialog[open]'))) continue;
-    if (comboMatch(e, c, act === 'draw' || act === 'shapeRect' || act === 'editTextOnly')) {
+    if (comboMatch(e, c, act === 'draw' || act === 'shapeRect' || act === 'editTextOnly' || Object.hasOwn(WORKSPACE_KEYS,act))) {
+      if (Object.hasOwn(WORKSPACE_KEYS,act)) {
+        if(act.startsWith('office')&&!document.documentElement.hasAttribute('data-office'))continue;
+        if (e.repeat || e.isComposing || e.metaKey || e.defaultPrevented) return;
+        e.preventDefault();
+        workspaceShell.runShortcut(act);
+        return;
+      }
+      if (act === 'workspaceTools' || act === 'inspector' || act === 'inspectorFold' || act === 'topToolbar') {
+        if (e.isComposing || e.metaKey || e.defaultPrevented) return;
+        e.preventDefault();
+        if (!e.repeat) {
+          if (editingField && !e.target.isContentEditable) e.target.blur();
+          if (act === 'inspectorFold') workspaceInspector.toggleCollapsed();
+          else workspaceShell.togglePanel(act);
+        }
+        return;
+      }
       const thumbnailColumns = { thumb1: 1, thumb2: 2, thumb3: 3 }[act];
       if (thumbnailColumns && sidebar.classList.contains('hidden')) continue;
       e.preventDefault();
@@ -10986,7 +11115,8 @@ function stepMatch(d) {
 }
 function handleSearchShortcut(e) {
   if (tutorialController.active) return;
-  if (e.ctrlKey && e.key.toLowerCase() === 'f') {
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && (e.key.toLowerCase() === 'f' || e.code === 'KeyF') &&
+      !Object.values(keymap).some(c=>c && comboStr(c)==='Ctrl+F')) {
     e.preventDefault();  
     if (!document.querySelector('.overlay.show')) openSearch();  
   }
@@ -11024,7 +11154,7 @@ function flipPage(dir) {
 
 let wheelArm = { dir: 0, last: 0 }, lastFlipT = 0;
 function viewerFits() {
-  return $('pagesBox').getBoundingClientRect().height + 48 <= viewer.clientHeight + 2 &&
+  return $('pagesBox').getBoundingClientRect().height + 48 <= pageFitRect(viewer).height + 2 &&
          viewer.scrollWidth <= viewer.clientWidth + 2;
 }
 function handleViewModeWheel(e) {
@@ -11348,8 +11478,34 @@ async function scanOriginalPages(src,need,checkSpacing,bytes=originalEditBytes(s
   });
   return rows;
 }
+const drawingScans = new Map();
+function useDrawingWorker(p) {
+  const source = sources.get(p.src);
+  return displayPainter.supported && source?.bytes?.byteLength >= 1024 * 1024 && originalEditBytes(source.bytes) === source.bytes;
+}
+async function cacheDrawingPage(p, key) {
+  if (drawingScans.has(key)) return drawingScans.get(key);
+  const bytes = sources.get(p.src).bytes;
+  const task = displayPainter.scanDrawing(p.src, p.idx, originalOutlineLimit).then(objects => {
+    if (!objects || sources.get(p.src)?.bytes !== bytes || origCache.has(key)) return;
+    // Keep a few nearby dense pages hot without retaining a whole book of drawings.
+    let retained = 0;
+    for (const [id, entries] of [...origCache].reverse()) {
+      if (entries.length <= originalOutlineLimit || ++retained < 6) continue;
+      origCache.delete(id); annotCache.delete(id);
+    }
+    origCache.set(key, objects);
+    annotCache.set(key, []);
+  });
+  drawingScans.set(key, task);
+  try { await task; } finally { drawingScans.delete(key); }
+}
 async function origScanPage(p) {
   const key = p.src + ':' + p.idx;
+  if (origMode && !origCache.has(key) && useDrawingWorker(p)) {
+    await cacheDrawingPage(p, key);
+    if (!sources.has(p.src)) throw new Error('원본 문서가 닫혔습니다');
+  }
   if (!origCache.has(key) || !annotCache.has(key)) await origScanBatch(p.src, [p.idx]);
   return { objs: origCache.get(key) || [], annots: annotCache.get(key) || [] };
 }
@@ -11477,6 +11633,7 @@ async function origShowAnnotBar(k, hit) {
     setCol('tbStroke', st.stroke);
     $('tbStrokeOp').value = Math.round(st.strokeOp * 100);
     $('tbStrokeOn').checked = true;
+    $('tbSw').value = String(clampStrokeWidth(st.sw));
     if (st.fill) setCol('tbFill', st.fill);
     $('tbFillOn').checked = !!st.fill;
     $('tbFillOp').value = Math.round(st.fillOp * 100);
@@ -11495,38 +11652,21 @@ let origShapeSel = null;
 let origShapeBusy = false, origShapePend = false;
 async function origShowShapeBar(k, hit) {
   try {
-    const p = editorStore.pages[k];
-    const st = { stroke: '#d32f2f', fill: '', strokeOp: 1, fillOp: 1, sw: 1, strokeOn: true };
-    let fillMode = 0;
-    await withOriginalPdf(sources.get(p.src).bytes, async (F, M, doc) => {
+    const p = editorStore.pages[k], serial = origSelectionSerial;
+    const current = () => serial === origSelectionSerial && editorStore.pages[k] === p &&
+      origSels.length === 1 && !origSels[0].isA && origSels[0].i === hit.i;
+    const dense = origCache.get(p.src + ':' + p.idx)?.length > originalOutlineLimit;
+    let result = dense && useDrawingWorker(p)
+      ? await displayPainter.drawingStyle(p.src, p.idx, hit.i) : null;
+    if (!current()) return;
+    if (!result) result = await withOriginalPdf(sources.get(p.src).bytes, (F, M, doc) => {
       const pg = F.FPDF_LoadPage(doc, p.idx);
-      if (!pg) return;
-      try {
-        const o = F.FPDFPage_GetObject(pg, hit.i);
-        if (!o) return;
-        const b = M.wasmExports.malloc(16);
-        const hex = u => '#' + [u[0], u[1], u[2]].map(v => (v & 255).toString(16).padStart(2, '0')).join('');
-        if (F.FPDFPageObj_GetStrokeColor(o, b, b + 4, b + 8, b + 12)) {
-          const u = new Uint32Array(M.HEAPU8.buffer, b, 4);
-          st.stroke = hex(u); st.strokeOp = (u[3] & 255) / 255;
-        }
-        if (F.FPDFPageObj_GetFillColor(o, b, b + 4, b + 8, b + 12)) {
-          const u = new Uint32Array(M.HEAPU8.buffer, b, 4);
-          st.fill = hex(u); st.fillOp = (u[3] & 255) / 255;
-        }
-        if (F.FPDFPageObj_GetStrokeWidth(o, b)) {
-          st.sw = Math.max(1, Math.round(new Float32Array(M.HEAPU8.buffer, b, 1)[0]));
-        }
-        if (F.FPDFPath_GetDrawMode(o, b, b + 4)) {
-          const u = new Int32Array(M.HEAPU8.buffer, b, 2);
-          fillMode = u[0];                     
-          st.strokeOn = !!u[1];
-          if (!u[0]) st.fill = '';             
-        }
-        M.wasmExports.free(b);
-      } finally { F.FPDF_ClosePage(pg); }
+      if (!pg) return null;
+      try { return readOriginalPathStyle(F, M, pg, hit.i); }
+      finally { F.FPDF_ClosePage(pg); }
     });
-    if (!origSels.length || origSels[0].isA || origSels[0].i !== hit.i) return;  
+    if (!result || !current()) return;
+    const { style: st, fillMode } = result;
     origShapeSel = { k, i: hit.i, style: st, fillMode };
     $('tbTextCtl').style.display = 'none';
     $('tbShapeCtl').style.display = 'flex';
@@ -11595,34 +11735,38 @@ function origPageOk(p, quiet) {
 let origDecT = null;
 async function origDecorate(wrap) {
   const k = +wrap.dataset.k, p = editorStore.pages[k];
-  if (!origPageOk(p, true)) return;
+  if (!origMode || !wrap.isConnected || !origPageOk(p, true)) return;
   const textOnly = origMode === 'text';
   const key = p.src + ':' + p.idx + ':' + origMode;
-  if (wrap.dataset.origGhosts === key) return;
+  if (wrap.dataset.origGhosts === key && origCache.has(p.src + ':' + p.idx)) return;
   wrap.dataset.origGhosts = key;
   try {
     const objs = await origObjects(p);
     const annots = textOnly ? [] : await origAnnots(p).catch(() => []);
     const { view, rT } = await origView(p);
-    if (!origMode || wrap.dataset.origGhosts !== key) return;
-    wrap._origView = { view, rT };  
+    if (!origMode || !wrap.isConnected || editorStore.pages[k] !== p || wrap.dataset.origGhosts !== key) return;
+    const dense = objs.length + annots.length > originalOutlineLimit;
+    wrap._origView = { view, rT, dense };
     const frag = document.createDocumentFragment();
-    const mk = (o, cls, key2) => {
-      const rr = pageRectToDispRect(p, view, rT, o.b);
+    const mk = o => {
       const g = document.createElement('div');
-      g.className = cls;
-      g.dataset[key2] = key2 === 'a' ? o.a : o.i;
-      g.style.left = (rr.l * 100) + '%'; g.style.top = (rr.t * 100) + '%';
-      g.style.width = (rr.w * 100) + '%'; g.style.height = (rr.h * 100) + '%';
+      g.className = o.isA ? 'origGhost ann' : 'origGhost';
+      positionOriginalOutline(g, o, pageRectToDispRect(p, view, rT, o.b));
       frag.appendChild(g);
     };
-    for (const o of displayBlocks(objs, textOnly)) mk(o, 'origGhost', 'i');
-    for (const o of annots) mk(o, 'origGhost ann', 'a');
+    if (!dense) {
+      for (const o of displayBlocks(objs, textOnly)) mk(o);
+      for (const o of annots) mk(o);
+    }
     wrap.querySelectorAll('.origGhost').forEach(g => g.remove());
-    origHovG = null;
+    if (!origHovG?.isConnected) origHovG = null;
     wrap.appendChild(frag);
-  } catch {}
+  } catch (error) {
+    if (wrap.dataset.origGhosts === key) delete wrap.dataset.origGhosts;
+    console.warn('원본 편집 표시 실패', error);
+  }
 }
+const origDynamicOutline = document.createElement('div');
 let origHovG = null;
 viewer.addEventListener('mousemove', e => {
   if (!origMode || spacePan || panDrag) return;
@@ -11639,10 +11783,21 @@ viewer.addEventListener('mousemove', e => {
     if (origMode !== 'text' && cachedA) for (let i = cachedA.length - 1; i >= 0; i--)
       if (inB(cachedA[i].b)) { hit = cachedA[i]; break; }
     if (!hit && cached) {
-      const member = hitBlock(cached, inB, origMode === 'text');
+      const member = cached.length > originalOutlineLimit
+        ? denseOriginalHit(cached, inB, textBlock, origMode === 'text') : hitBlock(cached, inB, origMode === 'text');
       hit = textBlock(cached,member) || member;
     }
   }
+  if (hit && wrap._origView.dense) {
+    const { view, rT } = wrap._origView;
+    if (origHovG !== origDynamicOutline) origHovG?.classList.remove('hov');
+    origDynamicOutline.className = hit.isA ? 'origGhost ann hov' : 'origGhost hov';
+    positionOriginalOutline(origDynamicOutline, hit, pageRectToDispRect(p0, view, rT, hit.b));
+    if (origDynamicOutline.parentNode !== wrap) wrap.appendChild(origDynamicOutline);
+    origHovG = origDynamicOutline;
+    return;
+  }
+  origDynamicOutline.remove();
   const g = hit ? wrap.querySelector(hit.isA
     ? `.origGhost.ann[data-a="${hit.a}"]` : `.origGhost[data-i="${hit.i}"]`) : null;
   if (g === origHovG) return;
@@ -11650,32 +11805,45 @@ viewer.addEventListener('mousemove', e => {
   origHovG = g;
   if (g) g.classList.add('hov');
 });
+let origDecorationEpoch = 0;
 function origDecorateVisible() {
   if (!origMode) return;
-  const vr = viewer.getBoundingClientRect();
-  const vis = [...viewer.querySelectorAll('.pageWrap')].filter(w => {
-    const r = w.getBoundingClientRect();
-    return r.bottom > vr.top - 200 && r.top < vr.bottom + 200;
-  });
-  const bySrc = new Map();
-  for (const w of vis) {
-    const p = editorStore.pages[+w.dataset.k];
+  const epoch = ++origDecorationEpoch;
+  const vr = viewer.getBoundingClientRect(), centre = (vr.top + vr.bottom) / 2;
+  const vis = [], bySrc = new Map();
+  for (const wrap of viewer.querySelectorAll('.pageWrap')) {
+    const r = wrap.getBoundingClientRect();
+    if (r.bottom <= vr.top || r.top >= vr.bottom || r.right <= vr.left || r.left >= vr.right) continue;
+    const p = editorStore.pages[+wrap.dataset.k];
     if (!origPageOk(p, true)) continue;
-    if (origCache.has(p.src + ':' + p.idx) && annotCache.has(p.src + ':' + p.idx)) continue;
+    const key = p.src + ':' + p.idx;
+    if (origCache.has(key) && annotCache.has(key)) { void origDecorate(wrap); continue; }
+    vis.push({ wrap, p, distance: Math.abs((r.top + r.bottom) / 2 - centre) });
+    if (useDrawingWorker(p)) continue;
     if (!bySrc.has(p.src)) bySrc.set(p.src, new Set());
     bySrc.get(p.src).add(p.idx);
   }
+  // Handle the page under the centre first. Never queue the rest of a stale viewport.
+  vis.sort((a, b) => a.distance - b.distance);
   (async () => {
-    for (const [src, idxs] of bySrc) {
-      try { await origScanBatch(src, [...idxs]); }
-      catch (e) { console.warn('원본 일괄 스캔 실패', e); }
+    for (const { wrap, p } of vis) {
+      if (epoch !== origDecorationEpoch || !origMode) return;
+      if (!wrap.isConnected || editorStore.pages[+wrap.dataset.k] !== p) continue;
+      const batch = bySrc.get(p.src);
+      if (batch) {
+        bySrc.delete(p.src);
+        try { await origScanBatch(p.src, [...batch]); }
+        catch (e) { console.warn('원본 일괄 스캔 실패', e); }
+      }
+      if (epoch === origDecorationEpoch) await origDecorate(wrap);
     }
-    vis.forEach(origDecorate);  
   })();
 }
 function origClearGhosts() {
+  origDecorationEpoch++;
+  clearTimeout(origDecT);
   viewer.querySelectorAll('.origGhost').forEach(g => g.remove());
-  viewer.querySelectorAll('.pageWrap').forEach(w => delete w.dataset.origGhosts);
+  viewer.querySelectorAll('.pageWrap').forEach(w => { delete w.dataset.origGhosts; delete w._origView; });
   origHovG = null;
 }
 viewer.addEventListener('scroll', () => {
@@ -11703,6 +11871,7 @@ async function origHitTest(k, clientX, clientY) {
   const pad = 2;
   const inB = b => px >= b[0] - pad && px <= b[2] + pad && py >= b[1] - pad && py <= b[3] + pad;
   for (let i = annots.length - 1; i >= 0; i--) if (inB(annots[i].b)) return annots[i];
+  if (objs.length > originalOutlineLimit) return denseOriginalHit(objs, inB, textBlock, textOnly);
   return hitBlock(objs, inB, textOnly);
 }
 
@@ -11727,16 +11896,15 @@ async function origSelect(k, hits, keepOverlay = false) {
   const serial = origSelectionSerial, ctx = editContext(k);
   const p = editorStore.pages[k], wrap = document.getElementById('pg' + k);
   if (!wrap) return;
-  origSels = hits.map(h => ({...h, k}));
+  origSels = hits.map(h => ({ k, i: h.i, a: h.a, isA: !!h.isA, sub: h.sub, type: h.type, b: h.b, invisible: h.invisible, ocrItem: h.ocrItem, ocrStyle: h.ocrStyle }));
   const { view, rT } = await origView(p);
   if (serial !== origSelectionSerial || !contextValid(ctx)) return;
-  origSels = hits.map(h => ({ k, i: h.i, a: h.a, isA: !!h.isA, sub: h.sub, type: h.type, b: h.b, invisible: h.invisible, ocrItem: h.ocrItem, ocrStyle: h.ocrStyle }));
   const objects = origCache.get(p.src + ':' + p.idx) || [];
-  const selected = new Set(hits.filter(h => !h.isA).map(h => h.i));
+  const selected = hits.length <= originalOutlineLimit ? new Set(hits.filter(h => !h.isA).map(h => h.i)) : null;
   const layer = hits.length > dragPreviewObjectLimit ? document.createElement('div') : null;
   if (layer) layer.className = 'origSelectionLayer';
   const boxes = document.createDocumentFragment();
-  hits.forEach((h, idx) => {
+  outlineSelection(hits).forEach((h, idx) => {
     const rr = pageRectToDispRect(p, view, rT, h.b);
     const box = document.createElement('div');
     box.className = h.isA ? 'origBox ann' : 'origBox';
@@ -11767,7 +11935,7 @@ async function origSelect(k, hits, keepOverlay = false) {
       ev.preventDefault(); ev.stopPropagation();
       showObjMenu(ev.clientX, ev.clientY, true);
     });
-    const line = textBlock(objects,h);
+    const line = selected && textBlock(objects,h);
     if (line && line.parts.length > 1 && line.parts.every(part => selected.has(part.i))) {
       box.classList.add('lineMember');
       if (line.i === h.i && rr.w > 0 && rr.h > 0) {
@@ -13283,7 +13451,7 @@ function setOrigMode(on, textOnly = false) {
   origPointerSequence++;
   origMode = on && (textOnly ? 'text' : 'objects');
   $('btnOrig').classList.toggle('active', on);
-  setUiText($('btnOrig').querySelector('.lbl'), on && textOnly ? '텍스트 편집' : '편집');
+  setUiText($('btnOrig').querySelector('.lbl'), on && textOnly ? '텍스트 편집' : '원본 편집');
   document.body.classList.toggle('origTextOnly', on && textOnly);
   document.body.classList.toggle('origMode', on);
   origClearSel();
@@ -13391,12 +13559,13 @@ viewer.addEventListener('dblclick', async e => {
 
 let spacePan = false, panDrag = null;
 function clearSpacePan() {
+  document.body.classList.remove('officePan');
   spacePan = false; panDrag = null;
   document.body.classList.remove('spacePan');
   viewer.style.cursor = '';
 }
 window.addEventListener('keyup', e => {
-  if (e.key !== ' ') return;
+  if (e.key !== ' ' || document.body.classList.contains('officePan')) return;
   spacePan = false;
   document.body.classList.remove('spacePan');
   if (!panDrag) viewer.style.cursor = '';
@@ -13685,6 +13854,9 @@ function handleUnhandledRejection(e) {
 
 function isMobileLayout() { return window.matchMedia('(max-width: 768px)').matches; }
 function closeTopUiForBack() {
+  const commands = document.querySelector('#wsCommandPalette[open]');
+  if (commands) { commands.close(); return true; }
+  if (workspaceShell.closeTop()) return true;
   if (tutorialController.close()) return true;
   if (moResolve) { moDone(null); return true; }
   if (saveErrorOpen) { closeSaveFailDialog(); return true; }
@@ -13702,7 +13874,7 @@ function closeTopUiForBack() {
   if ($('palettePop').style.display !== 'none') { closePalette(); return true; }
   const openMenu = ['ctxMenu', 'tabMenu', 'shapeMenu', 'objMenu'].find(id => $(id).style.display === 'block');
   if (openMenu) { $(openMenu).style.display = 'none'; return true; }
-  if (isMobileLayout() && !sidebar.classList.contains('hidden')) { toggleThumbs(); return true; }
+  if (thumbnailOverlay() && !sidebar.classList.contains('hidden')) { toggleThumbs(); return true; }
   return false;
 }
 const dialogHost = createDialogHost({
@@ -13722,7 +13894,7 @@ const pointerGestureRouter = createPointerGestureRouter({
   documentObject: document,
   viewer,
   sidebar,
-  isMobileLayout,
+  isMobileLayout: thumbnailOverlay,
   onViewerPinchStart: (x, y) => {
     drawingController.cancel();
     finishObjectDrag?.();
@@ -13743,7 +13915,7 @@ const pointerGestureRouter = createPointerGestureRouter({
       event.stopPropagation();
       return;
     }
-    if (isMobileLayout() && !sidebar.classList.contains('hidden')) toggleThumbs();
+    if (thumbnailOverlay() && !sidebar.classList.contains('hidden')) toggleThumbs();
   },
 });
 
@@ -13766,7 +13938,7 @@ $('documentLicenseText').closest('details').addEventListener('toggle', async eve
 $('setLicenseAppVer').textContent = $('appVer').textContent;
 $('betaTag').title = '베타 ' + $('appVer').textContent + ' — 자주 업데이트됩니다';
 
-if (!isMobileLayout()) setThumbnailColumns(1);
+if (!thumbnailOverlay()) setThumbnailColumns(1);
 setViewMode(viewMode);
 let lastLayoutWidth = window.innerWidth;
 function handleWindowResize() {
@@ -13781,6 +13953,7 @@ function handleWindowResize() {
   const editingMobileText = isMobileLayout() && !!selText?.mark?.isContentEditable;
   if (editorStore.fitWidth && widthChanged && !editingMobileText) doFitWidth();
   if ($('tabList').classList.contains('show')) positionTabList();
+  if (palTarget && !palDragged) positionPalette();
   if (barManual && $('textBar').style.display !== 'none') applyBarPinAnchor(barManual);
   else if ($('textBar').style.display !== 'none') positionTextBar();
   if ($('shapeTextBar').style.display !== 'none') positionShapeTextBar();
@@ -14021,9 +14194,9 @@ function handleDesktopHostCommand(message) {
   } else if (message.cmd === 'prepare-document') displayPainter.warmup();
   else if (message.cmd === 'update-state') showUpdateState(message);
   else if (message.cmd === 'set-access-policy') setWindowsAccessPolicy(message.policy || {});
-  else if (message.cmd === 'set-theme' && ['dark', 'light', 'white'].includes(message.theme)) {
+  else if (message.cmd === 'set-theme' && ['dark', 'light', 'white', 'black'].includes(message.theme)) {
     theme = message.theme;
-    glassEffect = theme === 'white' ? readThemePreferences(settings).glassEffect : message.glassEffect;
+    glassEffect = message.glassEffect;
     applyTheme(false);
     syncThemeOpts();
     if (message.confirmFrame) requestAnimationFrame(() => requestAnimationFrame(() =>
@@ -14041,6 +14214,15 @@ function handleDesktopHostCommand(message) {
     document.documentElement.dataset.windowResizeEnabled = message.enabled ? 'true' : 'false';
   }
   else if (message.cmd === 'toggle-thumbnails') toggleThumbs();
+  else if (message.cmd === 'toggle-panel' && !document.querySelector('.overlay.show,dialog[open],#spinner.show')) {
+    workspaceShell.togglePanel(message.key);
+  }
+  else if (message.cmd === 'office-quick' && desktopViewReady &&
+           document.documentElement.dataset.workspace === 'office' &&
+           !document.querySelector('.overlay.show,dialog[open],#spinner.show')) {
+    const action = { save: $('btnSave').hidden ? 'SaveAs' : 'Save', undo:'Undo', redo:'Redo', settings:'Settings' };
+    if (Object.hasOwn(action,message.action)) $('btn'+action[message.action]).click();
+  }
   else if (message.cmd === 'choose-multi-open') {
     const requestId = String(message.requestId || '');
     askMultiOpen(Math.max(2, +message.count || 2)).then(mode => desktopHost.send({
@@ -14260,6 +14442,10 @@ const appLifecycleController = createAppLifecycleController(({ listen, cleanup }
     applyTheme(false); syncThemeOpts();
   });
   listen(window, 'wheel', handleGlobalCtrlWheel, { passive: false });
+  listen(document, 'wheel', createDropdownWheel({
+    canEdit: () => !workspaceViewer() && workspaceCanEdit(),
+    stepColor: stepPaletteColor,
+  }), { capture: true, passive: false });
   listen(sidebar, 'mousedown', focusSidebar, true);
   listen(sidebar, 'pointerdown', focusSidebar, true);
   listen(viewer, 'mousedown', focusViewer, true);
@@ -14465,6 +14651,15 @@ async function eraseObjectStroke(draft) {
 function stopDrawing() {
   if (document.body.classList.contains('drawingMode')) drawingController.stop();
 }
+function closeInkPalette({restoreFocus = false} = {}) {
+  if (palTarget?.btnId !== 'inkColor') return false;
+  closePalette();
+  if (restoreFocus) {
+    const panel = $('palettePop').closest('#workspaceInspector');
+    (panel?.querySelector('[aria-controls="palettePop"]') ?? $('inkColor')).focus();
+  }
+  return true;
+}
 const drawingController = createDrawingController({
   windowObject: window, viewer, button: $('btnDraw'), bar: $('drawingBar'), presets: INK_BRUSHES,
   readPreferences: () => settings.get('drawing'),
@@ -14480,10 +14675,7 @@ const drawingController = createDrawingController({
   },
   renderEraserPreview: previewObjectEraser,
   openColor: (id, apply) => openPalette(id, apply, { recordHistory: false }),
-  closeColor() {
-    if (palTarget?.btnId !== 'inkColor') return false;
-    closePalette(); return true;
-  },
+  closeColor: closeInkPalette,
   canDraw: () => windowsAccess.current.canEditCurrentDocuments && !!editorStore.pages.length && !activeDocLocked(),
   prepare() {
     commitPendingNudge(); deselectText(); origClearSel();
@@ -14535,6 +14727,11 @@ function mountEditorControllers() {
 }
 
 function disposeEditorControllers() {
+  workspaceActions.destroy();
+  workspaceInspector.dispose();
+  disposeWorkspaceOutline();
+  disposeWorkspaceOutput?.();
+  workspaceShell.dispose();
   displayPainter.shutdown(); thumbnailWorkerController.shutdown();
   cancelPendingViewFit();
   ++documentViewRevision;
@@ -14545,6 +14742,105 @@ function disposeEditorControllers() {
 }
 
 mountEditorControllers();
+// Keep image and page insertion tied to the document that opened the picker.
+function officeInsertFile(image) {
+  const doc=editorStore.activeDocument, k=editorStore.currentPage, page=editorStore.pages[k];
+  if (!doc || !page || !requireWindowsEdit() || activeDocLocked() || (!image && !requireWindowsNewWork())) return;
+  const valid=()=>doc===editorStore.activeDocument && page===editorStore.pages[k] && workspaceCanEdit();
+  const input=document.createElement('input');
+  input.type='file';input.accept=image?'image/jpeg,image/png,image/webp':'application/pdf,.pdf';
+  input.onchange=async()=>{
+    const file=input.files?.[0];
+    if(!file||!valid())return;
+    try {
+      if(image){
+        if(!['image/jpeg','image/png','image/webp'].includes(file.type))return;
+        const data=await new Promise((resolve,reject)=>{
+          const reader=new FileReader();
+          reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(reader.error);reader.readAsDataURL(file);
+        });
+        const img=new Image();img.src=data;await img.decode();
+        if(valid())addImageObject(k,data,img.naturalWidth,img.naturalHeight,null);
+      }else{
+        const at=editorStore.selectedPages.size?pageOrganizer.insertionIndex(editorStore.pages,editorStore.selectedPages):k+1;
+        const pages=await loadSource(file,doc);
+        if(!valid()||!requireWindowsNewWork())return;
+        pushUndo();
+        const result=pageOrganizer.insert(editorStore.pages,editorStore.selectedPages,pages,at);
+        editorStore.pages=result.pages;editorStore.selectedPages=result.selectedIndexes;
+        editorStore.lastSelected=at;rebuildAll();gotoPage(at+1);
+      }
+    }catch(error){openFailToast(file,error);}
+  };
+  input.click();
+}
+const workspaceViewer = () => false;
+const workspaceCanEdit = () => windowsAccess.current.canEditCurrentDocuments && !activeDocLocked();
+const fitWorkspace = () => { if (editorStore.fitWidth && editorStore.pages.length && !document.documentElement.hasAttribute('data-ws-pages')) scheduleRefitWidth(); };
+const workspaceShell = mountWorkspaces({
+  createOfficeRibbon,
+  publishPanels: desktopHost.native ? state=>desktopHost.send({type:'panel-menu',apiVersion:4,...state}) : null,
+  officeCommands: {
+    native: desktopViewMode,
+    publish: state=>desktopHost.send({type:'office-chrome',apiVersion:4,...state}),
+    insertFile:officeInsertFile,deletePages,openCropDialog,
+    isPanKey: e=>keymap.officePan&&comboMatch(e,keymap.officePan,true),
+    pan(on){
+      clearSpacePan();
+      if(on){
+        resetTransientEditState();
+        if(origMode)setOrigMode(false);
+        spacePan=true;viewer.style.cursor='grab';
+        document.body.classList.add('spacePan','officePan');
+      }
+    }
+  },
+  shortcut: id => keymap[id] ? comboStr(keymap[id]) : '',
+  toolKeys: WORKSPACE_KEYS,
+  reserved: combo => Object.values(keymap).some(binding=>binding && comboStr(binding)===combo),
+  settings: {
+    workspace: { read: () => settings.get('workspace'), write: value => settings.set('workspace', value) },
+    workspaceTheme: { read: () => settings.get('workspaceTheme'), write: value => settings.set('workspaceTheme', value) },
+  },
+  editorStore, isViewer: workspaceViewer, canEdit: workspaceCanEdit, onLayout: fitWorkspace,
+  refreshOrganizer() {
+    for (const tile of sidebar.querySelectorAll('.thumb')) if (tile._thumbNear) enqueueThumb(tile);
+    scheduleTQ(0);
+  },
+  selectTool() { resetTransientEditState(); if (origMode) setOrigMode(false); },
+  clearSelection() { editorStore.selectedPages.clear(); refreshThumbSelection(); },
+  focusThumbnails() { focusArea = 'sidebar'; },
+  toggleThumbs, gotoPage, selectAll, toggleSelect, openPrintDialog, openSizeDialog, openExportDialog,
+});
+const workspaceInspector = mountWorkspaceInspector({
+  foldShortcut: () => keymap.inspectorFold ? comboStr(keymap.inspectorFold) : '',
+  closePickers() {
+    if (palTarget) closePalette();
+    fontPickerController.close();
+  },
+  positionSelection() { positionTextBar(selText?.mark || origSelBoxes[0]); },
+  wheelInkWidth: drawingController.wheelWidth,
+  setInkColor(color) {
+    drawingController.applyColor(color);
+    if (palTarget?.btnId === 'inkColor' && $('palPicker').style.display !== 'none') syncPicker();
+  },
+  editorStore, canEdit: workspaceCanEdit, onLayout: fitWorkspace,
+  onAvailability: workspaceShell.setInspectorAvailable,
+  hide: () => workspaceShell.togglePanel('inspector'),
+});
+const disposeWorkspaceOutline = mountWorkspaceOutline({ editorStore, sources, gotoPage });
+const workspaceActions = mountWorkspaceActions({
+  pageFitRect,
+  editorStore, canEdit: workspaceCanEdit, isViewer: workspaceViewer, keymap: () => keymap,
+  selection: () => ({ focusArea, objects: selectedObjectEntries(), originals: origSelBoxes, busy: mixedOperationPending }),
+  copyCurrentSelection, showObjMenu, openExportDialog, openPrintDialog,
+  editTextOnly: () => setOrigMode(origMode !== 'text', true),
+});
+const disposeWorkspaceOutput = mountWorkspaceOutput({
+  adjustPrintZoom: printDialog.adjustZoom,
+  getSelectedPages: () => editorStore.selectedPages, getDocumentName: () => editorStore.documentName,
+  getPageCount: () => editorStore.pages.length, text: uiText,
+});
 if (desktopViewMode) {
   desktopHost.send({ type: 'recovery-policy', apiVersion: 4, enabled: startupMode === 'resume' });
   Promise.resolve(window.pdfEditorStartupPromise).catch(() => {}).finally(() => {

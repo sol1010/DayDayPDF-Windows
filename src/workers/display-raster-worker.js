@@ -38,6 +38,34 @@ function outputBounds(job) {
   } finally { heap.wasmExports.free(buf); }
 }
 
+// Only use the packed path for unannotated drawings. Text needs the full
+// grouping/OCR pass; forms need their original object hierarchy.
+function drawingBounds(limit) {
+  const count = lib.FPDFPage_CountObjects(page);
+  if (count <= limit || lib.FPDFPage_GetAnnotCount(page) !== 0) return null;
+  const buf = heap.wasmExports.malloc(24);
+  if (!buf) return null;
+  try {
+    const packed = new Float32Array(count * 6);
+    let at = 0;
+    for (let i = 0; i < count; i++) {
+      const obj = lib.FPDFPage_GetObject(page, i);
+      const type = lib.FPDFPageObj_GetType(obj);
+      if (type !== 2 && type !== 3) return null;
+      let bounds;
+      if (type === 3 && typeof imageObjectBounds === 'function') {
+        bounds = imageObjectBounds(lib, heap, obj, type, buf);
+        if (!bounds) continue;
+      } else {
+        if (!lib.FPDFPageObj_GetBounds(obj, buf, buf+4, buf+8, buf+12)) continue;
+        bounds = heap.HEAPF32.subarray(buf/4, buf/4+4);
+      }
+      packed[at++] = i; packed[at++] = type;
+      packed.set(bounds, at); at += 4;
+    }
+    return packed.subarray(0, at);
+  } finally { heap.wasmExports.free(buf); }
+}
 self.onmessage = async ({ data: job }) => {
   try {
     if (job.type === 'init') {
@@ -53,13 +81,24 @@ self.onmessage = async ({ data: job }) => {
       heap.HEAPU8.set(bytes, pointer);
       doc = lib.FPDF_LoadMemDocument(pointer, bytes.length, 0);
       if (!doc) throw new Error('PDFium document load failed');
-    } else if (job.type === 'paint' || job.type === 'preview' || job.type === 'size' || job.type === 'output-bounds') {
+    } else if (job.type === 'drawing-bounds' || job.type === 'drawing-style' ||
+        job.type === 'paint' || job.type === 'preview' || job.type === 'size' || job.type === 'output-bounds') {
       if (pageIndex !== job.index) {
         if (page) lib.FPDF_ClosePage(page);
         page = 0; pageIndex = -1;
         page = lib.FPDF_LoadPage(doc, job.index);
         if (!page) throw new Error('PDFium page load failed');
         pageIndex = job.index;
+      }
+      if (job.type === 'drawing-style') {
+        const pathStyle = readPathStyle(lib, heap, page, job.objectIndex);
+        postMessage({ pathStyle, heapBytes: heap.HEAPU8.byteLength });
+        return;
+      }
+      if (job.type === 'drawing-bounds') {
+        const packed = drawingBounds(job.limit);
+        postMessage({ packed, heapBytes: heap.HEAPU8.byteLength }, packed ? [packed.buffer] : []);
+        return;
       }
       if (job.type === 'output-bounds') {
         postMessage({ boxes: outputBounds(job), heapBytes: heap.HEAPU8.byteLength });

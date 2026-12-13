@@ -109,7 +109,7 @@ export function startOpeningThumbnails(sidebar, pdf, select, firstRaster) {
   };
 }
 
-export function startOpeningReader(viewer, pdf, firstRaster, translate) {
+export function startOpeningReader(viewer, pdf, firstRaster, translate, pageFitRect) {
   const root = document.createElement('section');
   root.className = 'firstRead';
   root.tabIndex = 0;
@@ -161,7 +161,8 @@ export function startOpeningReader(viewer, pdf, firstRaster, translate) {
         canvas.width = bitmap.width; canvas.height = bitmap.height;
         canvas.getContext('2d').drawImage(bitmap, 0, 0);
       } else {
-        const fit = Math.min((viewer.clientWidth - 24) / natural.width, (viewer.clientHeight - 52) / natural.height);
+        const frame = pageFitRect(viewer);
+        const fit = Math.min((frame.width - 24) / natural.width, (frame.height - 52) / natural.height);
         const scale = Math.min(Math.max(.1, fit) * Math.min(2, devicePixelRatio || 1),
           4096 / Math.max(natural.width, natural.height), Math.sqrt(4000000 / (natural.width * natural.height)));
         const viewport = page.getViewport({scale});

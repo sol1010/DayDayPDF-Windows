@@ -537,6 +537,18 @@ public partial class MainWindow : Window
             using JsonDocument message = JsonDocument.Parse(e.WebMessageAsJson);
             JsonElement root = message.RootElement;
             string type = GetString(root, "type") ?? string.Empty;
+            if (type == "panel-menu" && GetInt32(root, "apiVersion") == HostApiVersion)
+            {
+                session.PanelMenu = root.Clone();
+                if (session == _activeSession) SyncPanelButton(session);
+                return;
+            }
+            if (type == "office-chrome" && GetInt32(root, "apiVersion") == HostApiVersion)
+            {
+                session.OfficeChrome = GetBoolean(root, "active") ? root.Clone() : null;
+                if (session == _activeSession) SyncOfficeChrome(session);
+                return;
+            }
             string cmd = GetString(root, "cmd") ?? string.Empty;
 
             if (type is "update-state" or "update-toggle" or "update-check" or "update-download" or "update-install")
@@ -685,7 +697,7 @@ public partial class MainWindow : Window
             {
                 if (GetInt32(root, "apiVersion") != HostApiVersion) return;
                 string? requestedTheme = GetString(root, "theme");
-                if (requestedTheme is "dark" or "light" or "white")
+                if (requestedTheme is "dark" or "light" or "white" or "black")
                 {
                     bool glass = root.TryGetProperty("glassEffect", out var effect) && effect.ValueKind == JsonValueKind.True;
                     ApplyEditorThemeAcrossWindows(requestedTheme, glass);
@@ -1453,6 +1465,8 @@ public partial class MainWindow : Window
         foreach (TabSession tab in NativeTabs)
             tab.IsActive = tab == session;
         _activeSession = session;
+        SyncPanelButton(session);
+        SyncOfficeChrome(session);
         RefreshActivityStatus();
         PendingIdleFlush.Remove(session.Id);
         session.LastViewedTimestamp = Stopwatch.GetTimestamp();
@@ -2038,7 +2052,7 @@ public partial class MainWindow : Window
         double available = NativeTabsScroll.ViewportWidth;
         if (double.IsNaN(available) || available <= 0) available = NativeTabsScroll.ActualWidth;
         double usable = Math.Max(1,
-            available - NativeTabsLeadingInset - NativeTabsTrailingInset);
+            available - NativeTabsLeadingInset - NativeTabsTrailingInset - (OfficeAdd.Visibility == Visibility.Visible ? 34 : 0));
         double ideal = usable / NativeTabs.Count;
         double width;
         if (ideal >= MinimumNativeTabWidth)
@@ -2410,10 +2424,138 @@ public partial class MainWindow : Window
         await CreateTabAsync(null, activate: true);
     }
 
+    private void OnOfficeCommand(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string action } && _activeSession is { ViewReady: true, OfficeChrome: not null } session)
+            SendHostCommand(session, new { cmd = "office-quick", action });
+    }
+
+    private void SyncOfficeChrome(TabSession session)
+    {
+        bool office = session.OfficeChrome.HasValue;
+        if (office != (OfficeStrip.Visibility == Visibility.Visible))
+        {
+            Resources["OfficeStripVisibility"] = office ? Visibility.Visible : Visibility.Collapsed;
+            NativeThumbnails.Visibility = office ? Visibility.Collapsed : Visibility.Visible;
+            double inset = office ? OfficeStrip.Width - NativeTabsLeadingInset : 0;
+            NativeTabsScroll.Margin = new Thickness(inset, 0, 12, 0);
+            NativeTabsLeftFade.Margin = new Thickness(inset, 0, 0, 0);
+            QueueNativeTabWidthUpdate();
+        }
+        if (session.OfficeChrome is { } state)
+        {
+            OfficeSave.IsEnabled = GetBoolean(state, "canSave");
+            OfficeUndo.IsEnabled = GetBoolean(state, "canUndo");
+            OfficeRedo.IsEnabled = GetBoolean(state, "canRedo");
+            OfficeSave.ToolTip = GetString(state, "save");
+            OfficeUndo.ToolTip = GetString(state, "undo");
+            OfficeRedo.ToolTip = GetString(state, "redo");
+            OfficeSettings.ToolTip = GetString(state, "settings");
+        }
+        ApplyStripColor();
+    }
+
+    private void ApplyStripColor()
+    {
+        bool dark = _editorTheme == "dark";
+        string color = _editorTheme == "black" ? "#000000"
+            : _editorTheme == "white" ? "#FFFFFF"
+            : _activeSession?.OfficeChrome is { } state
+            ? GetString(state, "design") == "material"
+                ? dark ? "#2C243C" : "#EAE3F7"
+                : dark ? "#202C40" : "#DBE6F6"
+            : dark ? "#1E2227" : "#E8EAED";
+        if (Resources["ChromeBackgroundBrush"] is not SolidColorBrush brush || brush.Color != (Color)ColorConverter.ConvertFromString(color))
+            SetChromeBrush("ChromeBackgroundBrush", color);
+    }
+
     private void OnNativeThumbnailsClick(object sender, RoutedEventArgs e)
     {
         if (_activeSession is { ViewReady: true, WebView: not null } session)
             SendHostCommand(session, new { cmd = "toggle-thumbnails" });
+    }
+
+    private void SyncPanelButton(TabSession session)
+    {
+        string title = (session.PanelMenu is { } state ? GetString(state, "title") : null) ?? "패널 표시";
+        NativePanelsButton.ToolTip = title;
+        System.Windows.Automation.AutomationProperties.SetName(NativePanelsButton, title);
+    }
+
+    private void OnNativePanelsClick(object sender, RoutedEventArgs e)
+    {
+        if (_activeSession is not { ViewReady: true, PanelMenu: { } state } session ||
+            !state.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array) return;
+        var menu = CreatePanelMenu(session, items);
+        if (!menu.HasItems) return;
+        NativePanelsButton.ContextMenu = menu;
+        menu.Closed += (_, _) => NativePanelsButton.ContextMenu = null;
+        menu.IsOpen = true;
+    }
+
+    private ContextMenu CreatePanelMenu(TabSession session, JsonElement items)
+    {
+        var menu = new ContextMenu
+        {
+            PlacementTarget = NativePanelsButton,
+            Placement = PlacementMode.Bottom,
+            VerticalOffset = 4,
+            HorizontalOffset = SystemParameters.MenuDropAlignment ? 0 : NativePanelsButton.ActualWidth - 254,
+            MinWidth = 254,
+            Style = (Style)FindResource("NativeTabListMenuStyle")
+        };
+        foreach (var entry in items.EnumerateArray())
+        {
+            if (entry.ValueKind != JsonValueKind.Object) continue;
+            string? key = GetString(entry, "key");
+            string? pane = key switch
+            {
+                "thumbs" => "M5.5 1V13 M2.5 4H4 M2.5 7H4",
+                "topToolbar" => "M1 5.5H15 M3 3H5 M6 3H8",
+                "workspaceTools" => "M1 8.5H15 M4 11H5 M7 11H8 M10 11H11",
+                "inspector" => "M10.5 1V13 M12 4H13.5 M12 7H13.5",
+                _ => null
+            };
+            if (pane is null) continue;
+            bool shown = GetBoolean(entry, "shown");
+            string name = GetString(entry, "name") ?? key!;
+            var row = new DockPanel { MinWidth = 226 };
+            row.Children.Add(new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse("M1 1H15V13H1Z " + pane), Width = 16, Height = 14,
+                Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center,
+                Stroke = (Brush)FindResource(shown ? "ChromeAccentBrush" : "ChromeTextBrush"),
+                StrokeThickness = 1.2, StrokeLineJoin = PenLineJoin.Round
+            });
+            var tick = new TextBlock
+            {
+                Text = shown ? "✓" : "", Width = 22, TextAlignment = TextAlignment.Right, FontFamily = new FontFamily("Segoe UI Symbol"),
+                Foreground = (Brush)FindResource("ChromeAccentBrush")
+            };
+            DockPanel.SetDock(tick, Dock.Right);
+            row.Children.Add(tick);
+            var shortcut = new TextBlock
+            {
+                Text = GetString(entry, "shortcut"), Margin = new Thickness(22, 0, 0, 0),
+                Opacity = .78, FontSize = 12, VerticalAlignment = VerticalAlignment.Center
+            };
+            DockPanel.SetDock(shortcut, Dock.Right);
+            row.Children.Add(shortcut);
+            row.Children.Add(new TextBlock { Text = name });
+            var item = new MenuItem
+            {
+                Header = row, ToolTip = GetString(entry, "hint"), IsCheckable = true, IsChecked = shown,
+                Style = (Style)FindResource("NativeTabListMenuItemStyle")
+            };
+            System.Windows.Automation.AutomationProperties.SetName(item, name);
+            item.Click += (_, _) =>
+            {
+                if (session == _activeSession && session.ViewReady)
+                    SendHostCommand(session, new { cmd = "toggle-panel", key });
+            };
+            menu.Items.Add(item);
+        }
+        return menu;
     }
 
     private void OnNativeTabListClick(object sender, RoutedEventArgs e)
@@ -3394,23 +3536,24 @@ public partial class MainWindow : Window
         if (_hwndSource?.CompositionTarget is { } target) target.BackgroundColor = background;
         foreach (var tab in NativeTabs)
             if (tab.Controller is { } controller) controller.DefaultBackgroundColor = ControllerBackground;
-        Resources["ActiveTabIndicatorVisibility"] = white ? Visibility.Visible : Visibility.Collapsed;
+        Resources["ActiveTabIndicatorVisibility"] = theme is "white" or "black" ? Visibility.Visible : Visibility.Collapsed;
         string Surface(string lightColor, string darkColor) => white ? "#FFFFFF" : light ? lightColor : darkColor;
-        SetChromeBrush("ChromeBackgroundBrush", Surface("#E8EAED", "#1E2227"));
-        SetChromeBrush("ChromeTabBrush", Surface("#E9ECF0", "#292E35"));
-        SetChromeBrush("ChromeSelectedTabBrush", Surface("#DDE7F7", "#334252"));
-        SetChromeBrush("ChromeActiveTabBrush", Surface("#F7F8FA", "#262B31"));
-        SetChromeBrush("ChromeBorderBrush", light ? "#CDD3DA" : "#3C444E");
-        SetChromeBrush("ChromeStrongBorderBrush", light ? "#B8C0C9" : "#59626D");
-        SetChromeBrush("ChromeTabSeparatorBrush", white ? "#D8DADD" : light ? "#8F98A3" : "#69737E");
-        SetChromeBrush("ChromeTextBrush", light ? "#4F5963" : "#C7CCD3");
-        SetChromeBrush("ChromeActiveTextBrush", light ? "#1F2328" : "#FFFFFF");
-        SetChromeBrush("ChromeHoverBrush", light ? "#DDE1E6" : "#2D333B");
-        SetChromeBrush("ChromePressedBrush", light ? "#CED4DA" : "#4A515B");
-        SetChromeBrush("ChromeMenuBrush", Surface("#F7F8FA", "#292E35"));
-        SetChromeBrush("ChromeMenuHoverBrush", light ? "#E9ECF0" : "#414852");
-        SetChromeBrush("ChromeWindowBorderBrush", light ? "#CDD3DA" : "#111418");
-        SetChromeBrush("ChromeAccentBrush", light ? "#2F6FE0" : "#5EA2E8");
+        ApplyStripColor();
+        void Brush(string key, string color, string blackColor) =>
+            SetChromeBrush(key, theme == "black" ? blackColor : color);
+        Brush("ChromeTabBrush", Surface("#E9ECF0", "#292E35"), "#101010");
+        Brush("ChromeSelectedTabBrush", Surface("#DDE7F7", "#334252"), "#303030");
+        Brush("ChromeActiveTabBrush", Surface("#F7F8FA", "#262B31"), "#1A1A1A");
+        Brush("ChromeBorderBrush", light ? "#CDD3DA" : "#3C444E", "#363636");
+        Brush("ChromeStrongBorderBrush", light ? "#B8C0C9" : "#59626D", "#525252");
+        Brush("ChromeTextBrush", light ? "#4F5963" : "#C7CCD3", "#C4C4C4");
+        Brush("ChromeActiveTextBrush", light ? "#1F2328" : "#FFFFFF", "#FFFFFF");
+        Brush("ChromeHoverBrush", light ? "#DDE1E6" : "#2D333B", "#282828");
+        Brush("ChromePressedBrush", light ? "#CED4DA" : "#4A515B", "#404040");
+        Brush("ChromeMenuBrush", Surface("#F7F8FA", "#292E35"), "#111111");
+        Brush("ChromeMenuHoverBrush", light ? "#E9ECF0" : "#414852", "#292929");
+        Brush("ChromeWindowBorderBrush", light ? "#CDD3DA" : "#111418", "#101010");
+        Brush("ChromeAccentBrush", light ? "#2F6FE0" : "#5EA2E8", "#888888");
         ApplyWindowsTitleBarTheme();
     }
 
@@ -3435,7 +3578,7 @@ public partial class MainWindow : Window
     private void ApplyWindowsTitleBarTheme()
     {
         if (Handle == IntPtr.Zero) return;
-        int dark = _editorTheme == "dark" ? 1 : 0;
+        int dark = _editorTheme is "dark" or "black" ? 1 : 0;
         if (DwmSetWindowAttribute(Handle, DwmUseImmersiveDarkMode, ref dark, sizeof(int)) != 0)
             _ = DwmSetWindowAttribute(Handle, DwmUseImmersiveDarkModeBefore20H1, ref dark, sizeof(int));
         int corner = DwmWindowCornerPreferenceRound;

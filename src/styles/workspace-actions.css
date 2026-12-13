@@ -1,0 +1,204 @@
+/* Command search lives in the modal top layer. Keep its dimensions independent
+   of the editor's full-window .overlay and floating formatting controls. */
+#wsCommandPalette, #wsQuickActions {
+  --wa-corner: clamp(5px, var(--ws-radius), 12px);
+  box-sizing: border-box;
+  margin: 0;
+  color: var(--ws-text);
+  background: var(--ws-panel);
+  border: 1px solid var(--ws-line);
+  box-shadow: var(--ws-shadow);
+  font: inherit;
+  text-align: left;
+}
+#wsCommandPalette:not([open]), #wsQuickActions[hidden], :root[data-ws-pages] #wsQuickActions { display: none; }
+#wsCommandPalette[open] {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  position: fixed;
+  inset: min(15vh, 150px) auto auto 50%;
+  transform: translateX(-50%);
+  width: min(610px, 90vw);
+  max-height: 76vh;
+  padding: 0;
+  overflow: hidden;
+  border-radius: calc(var(--ws-radius) + 4px);
+}
+#wsCommandPalette::backdrop { background: rgb(7 16 29 / 34%); }
+#wsCommandPalette svg, #wsQuickActions svg {
+  display: block;
+  width: 17px;
+  height: 17px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.7;
+}
+#wsCommandPalette .ws-command-field, #wsCommandPalette .ws-command-info {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 13px;
+  padding: 0 19px;
+  color: var(--ws-muted);
+}
+#wsCommandPalette .ws-command-field { min-height: 61px; border-bottom: 1px solid var(--ws-line); }
+#wsCommandPalette .ws-command-field:focus-within { color: var(--ws-accent); }
+#wsCommandPalette .ws-command-field svg { width: 21px; height: 21px; }
+#wsCommandPalette input {
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+  padding: 0;
+  color: var(--ws-text);
+  caret-color: var(--ws-accent);
+  background: transparent;
+  border: none;
+  outline: none;
+  font: inherit;
+  font-size: 16px;
+  user-select: text;
+}
+#wsCommandPalette input::placeholder { color: var(--ws-muted); opacity: 1; }
+#wsCommandPalette .ws-command-info {
+  min-height: 39px;
+  justify-content: space-between;
+  border-top: 1px solid var(--ws-line);
+  font-size: 12px;
+}
+#wsCommandResults {
+  max-height: 390px;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 7px;
+  padding: 7px;
+}
+#wsCommandResults p { padding: 26px 12px; text-align: center; color: var(--ws-muted); }
+#wsCommandResults .ws-command-option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 13px;
+  min-height: 42px;
+  font-size: 14px;
+  cursor: pointer;
+  border-radius: var(--wa-corner);
+}
+#wsCommandResults .ws-command-option > i { width: 17px; text-align: center; font-size: 16px; }
+#wsCommandResults .ws-command-option > span { flex: 1; }
+#wsCommandResults .ws-command-option > small { font-size: 12px; color: var(--ws-muted); }
+#wsCommandResults .ws-command-option[aria-selected="true"] { background: var(--ws-soft); font-weight: 600; }
+#wsCommandResults .ws-command-option[aria-selected="true"]::before {
+  content: '';
+  width: 3px;
+  height: 50%;
+  border-radius: 3px;
+  background: var(--ws-accent);
+  position: absolute;
+  left: 0;
+}
+#wsCommandPalette :is(button,kbd) {
+  padding: 3px 7px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--ws-muted);
+  border: 1px solid var(--ws-line);
+  border-radius: 5px;
+  background: var(--ws-panel);
+}
+#wsCommandPalette button { min-width: 40px; min-height: 30px; cursor: pointer; }
+#wsQuickActions {
+  display: inline-flex;
+  position: fixed;
+  z-index: 44;
+  width: max-content;
+  align-items: center;
+  padding: 4px;
+  gap: 2px;
+  white-space: nowrap;
+  user-select: none;
+  border-radius: calc(var(--wa-corner) + 4px);
+}
+#wsQuickActions .ws-quick-count {
+  margin-right: 3px;
+  padding: 0 10px 0 8px;
+  border-right: 1px solid var(--ws-line);
+  color: var(--ws-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+#wsQuickActions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0 7px;
+  font: inherit;
+  font-size: 12.5px;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: var(--wa-corner);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+#wsQuickActions [data-action="close"] { color: var(--ws-muted); margin-left: 2px; }
+#wsQuickActions button[aria-pressed="true"] { color: var(--ws-on-accent); background: var(--ws-accent); }
+#wsQuickActions button:focus-visible, #wsCommandPalette button:focus-visible {
+  outline: 2px solid var(--ws-accent);
+  outline-offset: -2px;
+}
+@media (hover: hover) {
+  #wsCommandResults .ws-command-option:not([aria-selected="true"]):hover,
+  #wsQuickActions button:not([aria-pressed="true"]):hover,
+  #wsCommandPalette button:hover { background: color-mix(in srgb, var(--ws-panel) 90%, var(--ws-text)); }
+}
+:root[data-ws-theme="glass"] :is(#wsCommandPalette,#wsQuickActions) {
+  background: color-mix(in srgb, var(--ws-panel) var(--ws-popup-opacity,92%), transparent);
+  backdrop-filter: var(--ws-glass-filter,blur(24px) saturate(135%));
+}
+:root[data-ws-theme="material"] #wsCommandResults .ws-command-option { border-radius: 24px; }
+:root[data-ws-theme="material"] #wsCommandResults .ws-command-option[aria-selected="true"]::before { left: 3px; }
+:root[data-workspace="touch"] #wsQuickActions button,
+:root[data-workspace="touch"] #wsCommandPalette button { min-height: 44px; min-width: 44px; }
+:root[data-workspace="touch"] #wsCommandResults .ws-command-option { min-height: 50px; }
+@media (forced-colors: active) {
+  #wsCommandResults .ws-command-option[aria-selected="true"], #wsQuickActions button[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+@media (max-width: 768px) {
+  #wsQuickActions { display: none; }
+  #wsCommandPalette[open] {
+    --wa-gap: max(8px, env(safe-area-inset-top));
+    top: calc(var(--wa-top, 0px) + var(--wa-gap));
+    width: min(580px, calc(100vw - 16px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+    max-width: none;
+    max-height: calc(var(--wa-height, 100dvh) - var(--wa-gap) - max(8px, env(safe-area-inset-bottom)));
+    border-radius: clamp(10px, var(--ws-radius), 17px);
+  }
+  #wsCommandPalette .ws-command-field { min-height: 54px; padding: 0 7px 0 13px; gap: 8px; }
+  #wsCommandPalette .ws-command-field svg { width: 19px; height: 19px; }
+  #wsCommandPalette input { height: 44px; font-size: 16px; -webkit-user-select: text; }
+  #wsCommandPalette button { min-width: 46px; min-height: 44px; font-size: 13px; touch-action: manipulation; }
+  #wsCommandPalette .ws-command-info { min-height: 31px; padding: 0 14px; }
+  #wsCommandPalette .ws-command-info > span:last-child { display: none; }
+  #wsCommandResults { padding: 5px; max-height: 64vh; touch-action: pan-y; }
+  #wsCommandResults .ws-command-option { min-height: 48px; padding: 0 11px; gap: 9px; }
+  #wsCommandResults .ws-command-option > span { min-width: 0; line-height: 1.4; overflow-wrap: anywhere; }
+  #wsCommandResults .ws-command-option > small { flex: none; }
+  #wsCommandResults kbd { display: none; }
+}
+#wsCommandPalette[data-short] .ws-command-info { display: none; }
+@media print {
+  #wsCommandPalette[open], #wsQuickActions { display: none; }
+}

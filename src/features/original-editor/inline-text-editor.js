@@ -523,7 +523,7 @@ export function createInlineTextEditor(api){
     }
     input.style.color=firstInk;
     note.hidden=true;note.className='inlineLineStatus';note.setAttribute('role','alert');
-    holder.append(input);api.clear();wrap.append(holder);document.body.append(note);
+    holder.append(input);api.clear();wrap.classList.add('inlineLineActive');wrap.append(holder);document.body.append(note);
     let task=null,closed=false,searchOnly=false,dirty=false;
     const masks=new Map(), box=api.rect(page,view,rT,lines.map(line=>line.b).reduce(unionBox));
     let sourceDocument, cleanPage, backdrop, backdropTask, backdropWidth=0, glyphs;
@@ -607,6 +607,7 @@ export function createInlineTextEditor(api){
     changes.observe(wrap.parentElement.parentElement,{childList:true,subtree:true});
     function close(){
       if(closed)return;closed=true;clearTimeout(draftTimer);draftLayer?.remove();backdrop?.remove();releaseFaces();observer.disconnect();changes.disconnect();holder.remove();note.remove();
+      wrap.classList.remove('inlineLineActive');
       if(session?.holder===holder)session=null;
       if(dirty)api.draft(false);
     }

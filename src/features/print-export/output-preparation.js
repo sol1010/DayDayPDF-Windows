@@ -7,45 +7,6 @@ export function originalPrintBytes(pages, getSource) {
     ? source.bytes : null;
 }
 
-export async function copyOutputPages(output, pages, getLibDoc) {
-  const groups = new Map(), copies = new Map();
-  pages.forEach((page, position) => {
-    if (page.blank || page.resize) return;
-    if (!groups.has(page.src)) groups.set(page.src, []);
-    groups.get(page.src).push({ page, position });
-  });
-  for (const [sourceId, entries] of groups) {
-    const source = await getLibDoc(sourceId);
-    let pending = entries;
-    while (pending.length) {
-      const batch = [], rest = [], seen = new Set();
-      for (const entry of pending) {
-        if (seen.has(entry.page.idx)) rest.push(entry);
-        else { seen.add(entry.page.idx); batch.push(entry); }
-      }
-      const result = await output.copyPages(source, batch.map(entry => entry.page.idx));
-      batch.forEach((entry, index) => copies.set(entry.position, result[index]));
-      pending = rest;
-    }
-  }
-  return copies;
-}
-
-export async function embedResizedOutputPages(output, pages, getLibDoc) {
-  const groups = new Map(), embedded = new Map();
-  pages.forEach((page, position) => {
-    if (page.blank || !page.resize) return;
-    if (!groups.has(page.src)) groups.set(page.src, []);
-    groups.get(page.src).push({ page, position });
-  });
-  for (const [sourceId, entries] of groups) {
-    const source = await getLibDoc(sourceId);
-    const result = await output.embedPages(entries.map(entry => source.getPage(entry.page.idx)));
-    entries.forEach((entry, index) => embedded.set(entry.position, result[index]));
-  }
-  return embedded;
-}
-
 export async function canvasImageBytes(canvas, type, quality) {
   const blob = await canvasImageBlob(canvas, type, quality);
   return new Uint8Array(await blob.arrayBuffer());

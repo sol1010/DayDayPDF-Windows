@@ -68,7 +68,7 @@
     gap: 4px 8px; min-width: 0; padding: 8px 10px; border: 1px solid var(--border);
     border-radius: 7px; background: color-mix(in srgb, var(--panel2) 72%, transparent);
   }
-  #setOverlay .shortcutItem label { width: auto; color: var(--text); min-width: 0; }
+  #setOverlay .shortcutItem label { width: auto; color: var(--text); min-width: 0; word-break: keep-all; overflow-wrap: anywhere; }
   #setOverlay .shortcutItem input.keycap {
     width: 130px; min-width: 0; flex: none; justify-self: end; cursor: pointer; text-align: center;
   }
@@ -161,7 +161,9 @@
   .tWhite, .tWhite .bar, .tWhite .pg { background: #fff; }
   .tWhite .bar { border-bottom: 1px solid #d8dadd; }
   .tWhite .pg { box-shadow: 0 1px 4px rgb(0 0 0 / 18%); }
-  :root[data-theme="white"] label[for="setGlassEffect"] { display: none; }
+  .tBlack { background: #000; border-color: #555; }
+  .tBlack .bar { background: #202020; border-bottom: 1px solid #444; }
+  .tBlack .pg { background: #fff; }
   :root[data-theme="white"] .overlay { background: rgb(255 255 255 / 62%); }
   .tSys { background: linear-gradient(105deg, #1e2227 49.8%, #e8eaed 50.2%); }
   .tSys .bar { background: linear-gradient(105deg, #2d333b 49.8%, #f7f8fa 50.2%); }

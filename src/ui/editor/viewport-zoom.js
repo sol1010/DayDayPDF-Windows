@@ -1,4 +1,9 @@
-export function createViewportZoom({ viewer, getZoom, getDocument, applyZoom, settleZoom = () => {} }) {
+export function createViewportZoom({ viewer, getZoom, getDocument, applyZoom, settleZoom = () => {}, pageFitRect }) {
+  function center() {
+    const frame = pageFitRect ? pageFitRect(viewer) : viewer.getBoundingClientRect();
+    return { x: frame.left + (frame.width ?? viewer.clientWidth) / 2,
+      y: frame.top + (frame.height ?? viewer.clientHeight) / 2 };
+  }
   let pinch = null;
   function capture(x, y) {
     let anchor = null, nearest = Infinity;
@@ -26,22 +31,18 @@ export function createViewportZoom({ viewer, getZoom, getDocument, applyZoom, se
   function capturePageCenter(page) {
     const rect = page?.getBoundingClientRect();
     if (!rect?.width || !rect.height) return null;
-    const view = viewer.getBoundingClientRect();
+    const { x, y } = center();
     return {
-      fx: (view.left + viewer.clientWidth / 2 - rect.left) / rect.width,
-      fy: (view.top + viewer.clientHeight / 2 - rect.top) / rect.height,
-      zoom: getZoom(),
+      fx: (x - rect.left) / rect.width,
+      fy: (y - rect.top) / rect.height,
     };
   }
   function restorePageCenter(page, saved) {
-    if (saved.zoom !== getZoom()) applyZoom(saved.zoom);
-    const view = viewer.getBoundingClientRect();
-    apply(saved.zoom, view.left + viewer.clientWidth / 2, view.top + viewer.clientHeight / 2,
-          { page, fx: saved.fx, fy: saved.fy });
+    const { x, y } = center();
+    apply(getZoom(), x, y, { page, fx: saved.fx, fy: saved.fy });
   }
   function to(zoom) {
-    const rect = viewer.getBoundingClientRect();
-    const x = rect.left + viewer.clientWidth / 2, y = rect.top + viewer.clientHeight / 2;
+    const { x, y } = center();
     const anchor = capture(x, y);
     if (anchor) apply(zoom, x, y, anchor);
     else if (Number.isFinite(zoom) && zoom > 0) applyZoom(zoom);

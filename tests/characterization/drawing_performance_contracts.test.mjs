@@ -4,7 +4,106 @@ import * as PDFLib from 'pdf-lib';
 import { deflateSync, inflateSync } from 'node:zlib';
 const { PDFDocument, StandardFonts, PDFName } = PDFLib;
 import { pagePtToFrac, pageFracToPt, pageRectToDispRect } from '../../src/core/geometry.js';
-import { originalPrintBytes, copyOutputPages, embedResizedOutputPages, canvasImageBytes, drawOpaquePng, drawCanvasRgb, createRasterOutputFeature } from '../../src/features/print-export/output-preparation.js';
+import { createPageTransfer } from '../../src/features/print-export/pdf-page-transfer.js';
+const transfer = createPageTransfer(PDFLib);
+
+test('deleted and extracted pages cannot return through Dest, GoTo or chained links', async () => {
+  const src = await PDFDocument.create(), ctx = src.context;
+  const [first, second, third] = Array.from({length:3}, () => src.addPage([400,300]));
+  for (const [page, key] of [[second, 'excluded-two'], [third, 'excluded-three']]) {
+    page.node.set(PDFName.of('Contents'), ctx.register(ctx.stream('%'+key+'\n')));
+  }
+  const add = (p, attrs) => p.node.addAnnot(ctx.register(ctx.obj({
+    Type:'Annot', Subtype:'Link', Rect:[10,10,80,35], P:p.ref, ...attrs,
+  })));
+  add(first,{ Dest:[second.ref,'Fit'] });
+  add(first,{ A:{ S:'GoTo', D:[second.ref,'Fit'] } });
+  add(second,{ Dest:[third.ref,'Fit'] });
+  add(first,{ A:{ S:'URI', URI:PDFLib.PDFString.of('https://example.org/') } });
+  const original = await PDFDocument.load(await src.save());
+  for (const order of [[0], [0,1], [2,1,0]]) {
+    const out = await PDFDocument.create();
+    const copied = await transfer.prepare(out,order.map(idx=>({src:0,idx})),()=>original);
+    for (let i=0;i<order.length;i++) out.addPage(copied.get(i));
+    const pdf = await PDFDocument.load(await out.save());
+    const objects = pdf.context.enumerateIndirectObjects();
+    assert.equal(objects.filter(([,v])=>v instanceof PDFLib.PDFPageLeaf).length,order.length);
+    const streams = objects.filter(([,v])=>v instanceof PDFLib.PDFRawStream)
+      .map(([,v])=>PDFLib.decodePDFRawStream(v).decode()).map(v=>new TextDecoder().decode(v)).join('\n');
+    assert.equal(streams.includes('excluded-two'),order.includes(1));
+    assert.equal(streams.includes('excluded-three'),order.includes(2));
+    const p = pdf.getPage(order.indexOf(0)), annots = p.node.Annots();
+    assert.equal(annots.size(),order.length===1?1:3);
+    for (let i=0;i<annots.size();i++) {
+      const a=annots.lookup(i);
+      assert.equal(a.get(PDFName.of('P')),p.ref);
+      if (i===annots.size()-1) assert.equal(a.lookup(PDFName.of('A')).lookup(PDFName.of('S')),PDFName.of('URI'));
+      else {
+        const dest=a.lookup(PDFName.of('Dest')) || a.lookup(PDFName.of('A')).lookup(PDFName.of('D'));
+        assert.equal(dest.get(0),pdf.getPage(order.indexOf(1)).ref);
+      }
+    }
+    if (order.length===2) assert.equal(pdf.getPage(1).node.Annots().size(),0);
+  }
+  assert.equal(original.getPage(0).node.Annots().size(),3);
+});
+
+test('resizing a nonzero crop transforms annotations and keeps layers, forms, labels and empty pages', async () => {
+  const src=await PDFDocument.create(), ctx=src.context, N=PDFName.of;
+  const page=src.addPage([600,400]);
+  page.setMediaBox(150,90,600,400);
+  page.setCropBox(250,140,400,300);
+  page.drawRectangle({x:190,y:90,width:300,height:45});
+  const field=src.getForm().createTextField('Site');
+  field.addToPage(page,{x:300,y:225,width:100,height:25});
+  field.setText('TEST 204');
+  const note=ctx.register(ctx.obj({Type:'Annot',Subtype:'Square',P:page.ref,Rect:[260,150,320,200]}));
+  page.node.addAnnot(note);
+  const layer=ctx.register(ctx.obj({Type:'OCG',Name:PDFLib.PDFString.of('Hidden')}));
+  src.catalog.set(N('OCProperties'),ctx.obj({OCGs:[layer],D:{OFF:[layer]}}));
+  page.node.Resources().set(N('Properties'),ctx.obj({Hidden:layer}));
+  src.catalog.set(N('PageLabels'),ctx.obj({Nums:[0,{S:'D',P:PDFLib.PDFString.of('A-')}]}));
+  src.addPage([100,200]);
+  src.setTitle('Original');
+  const source=await PDFDocument.load(await src.save(),{updateMetadata:false});
+  const dest=await PDFDocument.create();
+  const copies=await transfer.copyPages(dest,source,[0,1],{whole:true});
+  for (const copy of copies)
+    dest.addPage(transfer.resize(copy,{width:800,height:600,fullWidth:800,fullHeight:600}));
+  const pdf=await PDFDocument.load(await dest.save());
+  const p=pdf.getPage(0);
+  assert.deepEqual(pdf.getPage(1).getSize(),{width:800,height:600});
+  assert.equal(pdf.getTitle(),'Original');
+  assert.equal(pdf.getForm().getTextField('Site').getText(),'TEST 204');
+  assert.ok(pdf.catalog.lookup(N('PageLabels')));
+  const hidden=p.node.Resources().lookup(N('Properties')).get(N('Hidden'));
+  assert.ok(hidden);
+  assert.equal(pdf.catalog.lookup(N('OCProperties')).lookup(N('D')).lookup(N('OFF')).get(0),hidden);
+  const square=p.node.Annots().asArray().map(v=>pdf.context.lookup(v))
+    .find(a=>a.get(N('Subtype'))===N('Square'));
+  assert.equal(square.get(N('P')),p.ref);
+  assert.deepEqual(square.lookup(N('Rect')).asArray().map(v=>v.asNumber()),[20,20,140,120]);
+  assert.deepEqual(source.getPage(0).getCropBox(),{x:250,y:140,width:400,height:300});
+});
+
+test('page transfer keeps original coordinates upright under all quarter turns',async()=>{
+  for (const [angle,rect] of [[0,[10,20,40,60]],[90,[20,160,60,190]],
+    [180,[160,40,190,80]],[270,[40,10,80,40]]]) {
+    const src=await PDFDocument.create(), pg=src.addPage([200,100]);
+    pg.setRotation(PDFLib.degrees(angle));
+    pg.node.addAnnot(src.context.register(src.context.obj({
+      Type:'Annot',Subtype:'Square',Rect:[10,20,40,60],P:pg.ref
+    })));
+    const [width,height]=angle%180?[100,200]:[200,100];
+    const out=await PDFDocument.create();
+    const [p]=await transfer.copyPages(out,src,[0],{whole:true});
+    transfer.resize(p,{width,height,fullWidth:width,fullHeight:height});
+    const result=p.node.Annots().lookup(0).lookup(PDFName.of('Rect'));
+    assert.deepEqual(result.asArray().map(v=>v.asNumber()),rect);
+    assert.equal(p.getRotation().angle,0);
+  }
+});
+import { originalPrintBytes, canvasImageBytes, drawOpaquePng, drawCanvasRgb, createRasterOutputFeature } from '../../src/features/print-export/output-preparation.js';
 
 test('RGBA output compresses bounded strips and preserves every RGB pixel on white paper', async () => {
   const width = 257, height = 300, expected = new Uint8Array(width * height * 3), reads = [];
@@ -97,7 +196,7 @@ test('batched output shares fonts while repeated pages have independent page dic
   const source=await PDFDocument.create(), font=await source.embedFont(StandardFonts.Helvetica);
   for(let i=0;i<3;i++)source.addPage([600,400]).drawText('Drawing '+i,{font,x:20,y:40});
   const out=await PDFDocument.create(), pages=[0,1,0,2].map(idx=>({src:1,idx}));
-  const copies=await copyOutputPages(out,pages,async()=>source);
+  const copies=await transfer.prepare(out,pages,async()=>source);
   for(let i=0;i<pages.length;i++)out.addPage(copies.get(i));
   copies.get(0).setSize(800,200);
   assert.equal(copies.get(2).getWidth(),600);
@@ -133,10 +232,14 @@ test('resized output retains one shared image across 30 pages, repeated indexes 
   const pages = Array.from({length: 30}, (_, idx) => ({src: 0, idx, resize: [400, 600]}));
   pages.push({src: 0, idx: 0, resize: [200, 300]}, {src: 1, idx: 0, resize: [400, 600]},
     {blank: [400, 600]}, {src: 0, idx: 1});
-  const embedded = await embedResizedOutputPages(output, pages, id => sources[id]);
-  assert.equal(embedded.size, 32);
-  assert.ok(!embedded.has(32) && !embedded.has(33));
-  for (const [index, page] of embedded) output.addPage(pages[index].resize).drawPage(page);
+  const copied = await transfer.prepare(output, pages, id => sources[id]);
+  assert.equal(copied.size, 33);
+  assert.ok(!copied.has(32) && copied.has(33));
+  for (const [index, page] of copied) {
+    if (!pages[index].resize) continue;
+    const [width, height] = pages[index].resize;
+    output.addPage(transfer.resize(page, {width, height, fullWidth:width, fullHeight:height}));
+  }
   const saved = await PDFDocument.load(await output.save());
   assert.equal(saved.getPageCount(), 32);
   const images = saved.context.enumerateIndirectObjects().filter(([, value]) =>

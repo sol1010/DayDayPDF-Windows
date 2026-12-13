@@ -120,6 +120,7 @@ export function createPrintDialogController({
     $('prPreviewPage').max = String(Math.max(1, count));
     $('prPreviewPage').disabled = !count;
     $('prPreviewTotal').textContent = String(count);
+    $('prPreviewTotal').dataset.order = count ? indexes.slice(0, 5).map(i => i + 1).join(' · ') + (count > 5 ? ' …' : '') : '';
     $('prPreviewPrev').disabled = !count || position === 0;
     $('prPreviewNext').disabled = !count || position >= count - 1;
     $('prPreviewSource').textContent = count ? String(indexes[position] + 1) : '—';
@@ -132,6 +133,7 @@ export function createPrintDialogController({
     if (!visible()) return;
     const indexes = getIndexes();
     syncNavigation(indexes);
+    delete target.dataset.sheet;
     $('prDuplex').disabled = $('prPrinter')?.selectedOptions[0]?.dataset.pdf === 'true';
     const originalSize = !!getPrinters && $('prPaper').value === 'auto';
     $('prOrient').disabled = originalSize;
@@ -148,6 +150,7 @@ export function createPrintDialogController({
       if (currentRevision !== revision || doc !== getDocument() || !visible()) return;
       target.width = canvas.width; target.height = canvas.height;
       target.style.width = size.width + 'px'; target.style.height = size.height + 'px';
+      target.dataset.sheet = [size.sheetWidth, size.sheetHeight].map(pt => Math.round(pt * 25.4 / 72)).join(' × ') + ' mm';
       target.getContext('2d').drawImage(canvas, 0, 0);
       target.style.visibility = 'visible'; status.hidden = true;
     } catch (error) {
@@ -171,6 +174,7 @@ export function createPrintDialogController({
     position = 0; zoom = 1;
     overlay.classList.add('show');
     resetViewPosition();
+    box.focus({ preventScroll: true });
     void update();
     if (!getPrinters) return;
     $('prDesktopOptions').hidden = false;
@@ -209,9 +213,11 @@ export function createPrintDialogController({
     }
   }
   function move(next) {
-    const count = getIndexes()?.length || 0;
+    const indexes = getIndexes(), count = indexes?.length || 0;
     if (!count) return;
-    position = Math.max(0, Math.min(count - 1, Math.trunc(next)));
+    const destination = Math.max(0, Math.min(count - 1, Math.trunc(next)));
+    if (destination === position) return syncNavigation(indexes);
+    position = destination;
     resetViewPosition();
     void update();
   }
@@ -227,12 +233,21 @@ export function createPrintDialogController({
   $('prPreviewPage').addEventListener('keydown', event => {
     if (event.key === 'Enter') { event.preventDefault(); jump(); }
   });
-  $('prPreviewNav').addEventListener('keydown', event => {
-    if (event.target === $('prPreviewPage')) return;
-    if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
-      event.preventDefault(); event.stopPropagation();
-      move(event.key === 'Home' ? 0 : event.key === 'End' ? (getIndexes()?.length || 1) - 1 : position + (event.key === 'ArrowLeft' ? -1 : 1));
-    }
+  window.addEventListener('keydown', event => {
+    if (!visible() || event.defaultPrevented || event.isComposing || drag ||
+        event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    if (event.target.isContentEditable || event.target.closest?.('input, textarea, select, [role="combobox"], [role="listbox"], dialog[open]')) return;
+    // KeyA/KeyD also work when the Korean keyboard layout is active.
+    const key = event.key.toLowerCase();
+    let next;
+    if (key === 'arrowleft' || key === 'a' || event.code === 'KeyA') next = position - 1;
+    else if (key === 'arrowright' || key === 'd' || event.code === 'KeyD') next = position + 1;
+    else if ((key === 'home' || key === 'end') && event.target.closest?.('#prPreviewNav'))
+      next = key === 'home' ? 0 : (getIndexes()?.length || 1) - 1;
+    else return;
+    event.preventDefault();
+    if (event.repeat && box.getAttribute('aria-busy') === 'true') return;
+    move(next);
   });
   box.addEventListener('wheel', event => {
     if (!event.ctrlKey) return;
@@ -273,5 +288,14 @@ export function createPrintDialogController({
     void update();
   });
   $('prCustom').addEventListener('input', () => { position = 0; void update(); });
-  return Object.freeze({ open, update, save });
+  async function adjustZoom(action) {
+    if (!visible() || !getIndexes()?.length) return;
+    zoom = action === 'fit' ? 1 : Math.min(4, Math.max(.4, zoom * (action === 'in' ? 1.2 : 1 / 1.2)));
+    resetViewPosition();
+    const expected = revision + 1;
+    await update();
+    if (visible() && expected === revision && target.style.visibility === 'visible')
+      box.scrollTo((box.scrollWidth - box.clientWidth) / 2, (box.scrollHeight - box.clientHeight) / 2);
+  }
+  return Object.freeze({ open, update, save, adjustZoom });
 }

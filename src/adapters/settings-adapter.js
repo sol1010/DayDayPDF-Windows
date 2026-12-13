@@ -4,6 +4,8 @@ export const EDITOR_SETTING_KEYS = Object.freeze({
   tutorialSeen: 'pdfEditor.tutorialSeen',
   toolbarDisplay: 'pdfEditor.toolbarDisplay',
   toolbarSize: 'pdfEditor.toolbarSize',
+  workspace: 'pdfEditor.workspace',
+  workspaceTheme: 'pdfEditor.workspaceTheme',
   autosave: 'pdfEditor.autosave',
   thumbW: 'pdfEditor.thumbW',
   theme: 'pdfEditor.theme',

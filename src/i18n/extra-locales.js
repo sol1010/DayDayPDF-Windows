@@ -1,4 +1,7 @@
 export const EXTRA_TRANSLATIONS = {
+  "Workspace toolbar": ["作業ツールバー", "Thanh công cụ làm việc", "工作区工具栏"],
+  "Document properties panel": ["文書のプロパティパネル", "Bảng thuộc tính tài liệu", "文档属性面板"],
+  "Top toolbar": ["上部ツールバー", "Thanh công cụ trên cùng", "顶部工具栏"],
   "Sending to printer": ["プリンターに送信中", "Đang gửi đến máy in", "正在发送到打印机"],
   "Image printing converts every page and can take longer.": ["画像方式は各ページを変換するため、時間がかかる場合があります。", "In dạng ảnh chuyển đổi từng trang nên có thể mất nhiều thời gian hơn.", "图像打印需要转换每一页，可能耗时较长。"],
   "Sides": ["印刷面","Mặt in","打印面"],
@@ -2049,6 +2052,7 @@ export const EXTRA_TRANSLATIONS = {
     "Tối",
     "深色"
   ],
+  "Black": ["ブラック", "Đen", "纯黑"],
   "White": ["ホワイト", "Trắng", "纯白"],
   "Light": [
     "ライト",

@@ -173,8 +173,10 @@ export function createDrawingController({ windowObject, viewer, button, bar, can
   function keydown(event) {
     if (!active || documentObject.querySelector('.overlay.show, dialog[open]')) return;
     if (event.key === 'Escape') {
+      // Let the workspace menu close first, keeping the active pen in the new layout.
+      if (documentObject.querySelector('.wsPop:not([hidden])')) return;
       event.preventDefault(); event.stopImmediatePropagation();
-      if (closeColor()) { colorButton.focus(); return; }
+      if (closeColor({restoreFocus:true})) return;
       stop(); button.focus();
     }
     else if (draft && (event.ctrlKey || event.metaKey)) cancel();
@@ -183,14 +185,15 @@ export function createDrawingController({ windowObject, viewer, button, bar, can
     }
   }
   function on(target, type, handler, options) { target.addEventListener(type, handler, options); disposers.push(() => target.removeEventListener(type, handler, options)); }
-  return { toggle, stop, cancel, get active() { return active; },
+  function applyColor(color) { setColor(color); sync(); }
+  return { toggle, stop, cancel, applyColor, wheelWidth, get active() { return active; },
     mount() {
       if (mounted) return; mounted = true; restore();
       on(button, 'click', toggle); on(bar.querySelector('[data-ink-done]'), 'click', stop);
       on(brushSelect, 'change', chooseBrush);
       if (tipSelect) on(tipSelect, 'change', sync);
       on(windowObject, 'storage', event => { if (event.key === 'pdfEditor.drawing' && !draft) restore(); });
-      on(colorButton, 'click', () => openColor(colorButton.id, color => { setColor(color); sync(); }));
+      on(colorButton, 'click', () => openColor(colorButton.id, applyColor));
       for (const input of [widthInput, opacityInput]) on(input, 'input', sync);
       on(widthInput, 'focus', () => widthInput.select());
       on(widthInput, 'wheel', wheelWidth, { passive: false });

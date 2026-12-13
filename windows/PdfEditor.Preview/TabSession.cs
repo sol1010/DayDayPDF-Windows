@@ -9,6 +9,8 @@ namespace PdfEditor.Preview;
 
 public sealed class TabSession : INotifyPropertyChanged
 {
+    internal System.Text.Json.JsonElement? OfficeChrome { get; set; }
+    internal System.Text.Json.JsonElement? PanelMenu { get; set; }
     private string _title;
     private string? _docPath;
     private bool _isDirty;

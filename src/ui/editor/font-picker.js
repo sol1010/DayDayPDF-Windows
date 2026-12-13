@@ -15,6 +15,7 @@ export function createFontPicker({
   catalog,
   fonts,
   controls,
+  getAnchor = control => control.button,
   panel,
   searchInput,
   categorySelect,
@@ -161,7 +162,7 @@ export function createFontPicker({
   }
 
   function position(control) {
-    const rect = control.button.getBoundingClientRect();
+    const rect = getAnchor(control).getBoundingClientRect();
     const mobile = windowObject.matchMedia('(max-width: 640px)').matches;
     panel.classList.toggle('mobile', mobile);
     if (mobile) {

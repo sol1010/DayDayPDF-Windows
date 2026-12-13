@@ -1,6 +1,8 @@
-import { PDFDocument, PDFName, degrees } from 'pdf-lib';
+import { PDFDocument, PDFName, degrees, PDFDict, PDFArray, PDFRef, PDFStream, PDFPageLeaf, PDFPage, PDFNull, PDFNumber } from 'pdf-lib';
+import { createPageTransfer } from '../features/print-export/pdf-page-transfer.js';
 import { zipSync } from 'fflate';
 
+const pageTransfer = createPageTransfer({PDFName, PDFDict, PDFArray, PDFRef, PDFStream, PDFPageLeaf, PDFPage, PDFNull, PDFNumber});
 const PDFJS_VERSION = '6.2.108';
 let pdfJsPromise = null;
 
@@ -275,7 +277,7 @@ export async function mergePdfFiles(files, report = () => {}) {
     const bytes = await readFileBytes(files[index]);
     const source = await loadPdfLib(bytes);
     const pageIndexes = source.getPageIndices();
-    const pages = await output.copyPages(source, pageIndexes);
+    const pages = await pageTransfer.copyPages(output, source, pageIndexes);
     pages.forEach(page => output.addPage(page));
     totalPages += pages.length;
     report((index + 1) / files.length, `${index + 1}/${files.length} 파일 합치는 중`);
@@ -286,9 +288,9 @@ export async function mergePdfFiles(files, report = () => {}) {
 export async function savePdfPages(sourceBytes, order, rotations = new Map()) {
   const source = await loadPdfLib(sourceBytes);
   const output = await PDFDocument.create();
-  const pages = await output.copyPages(source, order);
-  pages.forEach((page, outputIndex) => {
-    const sourceIndex = order[outputIndex];
+  const pages = await pageTransfer.prepare(output, order.map(idx => ({src: 0, idx})), () => source);
+  order.forEach((sourceIndex, outputIndex) => {
+    const page = pages.get(outputIndex);
     const delta = rotations.get(sourceIndex) || 0;
     if (delta) page.setRotation(degrees((page.getRotation().angle + delta + 360) % 360));
     output.addPage(page);
@@ -315,39 +317,18 @@ export async function resizePdfPages(sourceBytes, selectedPageIndexes, {
   const selected = new Set(selectedPageIndexes);
   const source = await loadPdfLib(sourceBytes);
   const output = await PDFDocument.create();
-  for (let pageIndex = 0; pageIndex < source.getPageCount(); pageIndex++) {
-    if (!selected.has(pageIndex)) {
-      const [copied] = await output.copyPages(source, [pageIndex]);
-      output.addPage(copied);
-      continue;
+  const copies = await pageTransfer.copyPages(output, source, source.getPageIndices(), { whole: true });
+  copies.forEach((page, pageIndex) => {
+    if (selected.has(pageIndex)) {
+      const bounds = pageTransfer.visibleBox(page);
+      const rotated = page.getRotation().angle % 180 !== 0;
+      const landscape = orientation === 'landscape' || (orientation === 'auto' &&
+        (rotated ? bounds.height > bounds.width : bounds.width > bounds.height));
+      const [width, height] = landscape ? [paperSize[1], paperSize[0]] : paperSize;
+      pageTransfer.resize(page, { width, height, fullWidth: width, fullHeight: height });
     }
-    const sourcePage = source.getPage(pageIndex);
-    const theta = ((sourcePage.getRotation().angle || 0) % 360 + 360) % 360;
-    const sourceSize = sourcePage.getSize();
-    const displayedWidth = theta % 180 ? sourceSize.height : sourceSize.width;
-    const displayedHeight = theta % 180 ? sourceSize.width : sourceSize.height;
-    let [targetWidth, targetHeight] = paperSize;
-    const landscape = orientation === 'landscape'
-      || (orientation === 'auto' && displayedWidth > displayedHeight);
-    if (landscape) [targetWidth, targetHeight] = [targetHeight, targetWidth];
-
-    const outputPage = output.addPage([targetWidth, targetHeight]);
-    if (!sourcePage.node.get(PDFName.of('Contents'))) continue;
-    const embedded = await output.embedPage(sourcePage);
-    const scale = Math.min(targetWidth / displayedWidth, targetHeight / displayedHeight);
-    const centeredX = (targetWidth - displayedWidth * scale) / 2;
-    const centeredY = (targetHeight - displayedHeight * scale) / 2;
-    let x = centeredX;
-    let y = centeredY;
-    if (theta === 90) y += displayedHeight * scale;
-    else if (theta === 180) {
-      x += displayedWidth * scale;
-      y += displayedHeight * scale;
-    } else if (theta === 270) x += displayedWidth * scale;
-    outputPage.drawPage(embedded, {
-      x, y, xScale: scale, yScale: scale, rotate: degrees(-theta),
-    });
-  }
+    output.addPage(page);
+  });
   return new Uint8Array(await output.save());
 }
 

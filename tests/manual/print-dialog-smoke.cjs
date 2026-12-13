@@ -90,6 +90,12 @@ async function checkPreviewCursorZoom(page) {
 async function check(page,label,pc=false){
  await page.keyboard.press('Control+p');await preview(page,1);
  assert.equal(await page.locator('#prPreviewTotal').innerText(),'10');assert.ok(await page.locator('#prPreviewPrev').isDisabled());
+ for(const [key,source] of [['ArrowLeft',1],['d',2],['ArrowRight',3],['a',2],['ArrowLeft',1]]){
+  await page.keyboard.press(key);await preview(page,source);
+ }
+ await page.locator('#prPreviewNext').press('ArrowRight');await preview(page,2);
+ await page.locator('#prPreviewPage').press('ArrowLeft');await preview(page,2);
+ await page.locator('#prPrevBox').press('a');await preview(page,1);
  const first=await preview(page,1); await checkPreviewPan(page); await checkPreviewCursorZoom(page);
  await page.locator('#prCancel').click(); await page.keyboard.press('Control+p'); await preview(page,1);
  await page.locator('#prPreviewNext').click();assert.notEqual(await preview(page,2),first,'page canvas actually changes');
@@ -99,7 +105,8 @@ async function check(page,label,pc=false){
  await page.locator('#prPreviewPage').fill('999');await page.locator('#prPreviewPage').press('Enter');await preview(page,10);
  await page.locator('#prRange').selectOption('custom');await page.locator('#prCustom').fill('2, 5, 9');await preview(page,2);
  assert.equal(await page.locator('#prPreviewTotal').innerText(),'3');
- await page.locator('#prPreviewNext').click();await preview(page,5);
+ await page.locator('#prCustom').press('ArrowRight');await preview(page,2);
+ await page.locator('#prPrevBox').press('d');await preview(page,5);
  await page.locator('#prPreviewNext').click();await preview(page,9);assert.equal(await page.locator('#prPreviewPage').inputValue(),'3');
  await page.locator('#prCustom').fill('wrong');await page.waitForFunction(()=>document.querySelector('#prPreview').style.visibility==='hidden');
  assert.ok(await page.locator('#prPreviewNext').isDisabled());assert.equal(await page.locator('#prPreviewTotal').innerText(),'0');

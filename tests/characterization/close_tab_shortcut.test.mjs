@@ -8,6 +8,34 @@ const defaults = source.slice(source.indexOf('const DEFAULT_KEYS ='), source.ind
 const restore = source.slice(source.indexOf('let keymap ='), source.indexOf('function updateBtnTitles()'));
 const close = key => ({ key, ctrl: true, alt: false, shift: false });
 
+const fnKey = (key,shift=false) => ({key,ctrl:false,alt:false,shift});
+const previousPanels = { workspaceTools:fnKey('F8'), inspector:fnKey('F9'), topToolbar:fnKey('F8',true) };
+function loadKeys(saved) {
+  const settings = { get: name => name === 'keymap' && saved ? JSON.stringify(saved) : null };
+  return runInNewContext(defaults + restore + 'keymap', { settings });
+}
+test('panel shortcuts use F4 to F7 and Shift+F6 on fresh and upgraded profiles', () => {
+  for(const profile of [null,previousPanels]) {
+    const map = loadKeys(profile);
+    assert.deepEqual([map.thumbs,map.workspaceTools,map.inspector,map.topToolbar,map.inspectorFold]
+      .map(b=>[b.key,b.ctrl,b.alt,b.shift]), ['F4','F5','F6','F7','F6'].map((key,i)=>[key,false,false,i===4]));
+  }
+});
+test('new panel defaults keep a previously assigned function key available to its owner', () => {
+  const map = loadKeys({print:fnKey('F5'),save:fnKey('F6',true)});
+  assert.equal(map.print.key, 'F5');
+  assert.equal(map.workspaceTools, undefined);
+  assert.equal(map.inspectorFold, undefined);
+  assert.equal(map.inspector.key, 'F6');
+  assert.equal(map.topToolbar.shift, false);
+  const upgraded = loadKeys({...previousPanels,print:fnKey('F6'),topToolbar:fnKey('F3')});
+  assert.equal(upgraded.inspector.key,'F9');
+  assert.equal(upgraded.print.key,'F6');
+  assert.equal(upgraded.workspaceTools.key,'F5');
+  assert.equal(upgraded.topToolbar.key,'F3');
+  assert.equal(loadKeys({...previousPanels,panelKeysVersion:2}).workspaceTools.key,'F8');
+});
+
 test('the PC close shortcut upgrades the old default and preserves custom shortcuts', () => {
   for (const [stored, expected] of [
     [null, 'Ctrl+W'],

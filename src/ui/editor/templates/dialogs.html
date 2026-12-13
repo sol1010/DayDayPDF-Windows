@@ -77,6 +77,7 @@
             <button type="button" class="themeOpt" data-theme="dark" aria-pressed="false"><span class="tPrev tDark"><span class="bar"></span><span class="pg"></span></span>다크</button>
             <button type="button" class="themeOpt" data-theme="light" aria-pressed="false"><span class="tPrev tLight"><span class="bar"></span><span class="pg"></span></span>라이트</button>
             <button type="button" class="themeOpt" data-theme="white" aria-pressed="false"><span class="tPrev tWhite"><span class="bar"></span><span class="pg"></span></span>화이트</button>
+            <button type="button" class="themeOpt" data-theme="black" aria-pressed="false"><span class="tPrev tBlack"><span class="bar"></span><span class="pg"></span></span>블랙</button>
           </div>
           <label class="glassEffectChoice" for="setGlassEffect">
             <span class="glassEffectText"><strong>글래스 효과</strong><small id="glassEffectHint">현재 테마에 반투명·블러 효과 적용</small></span>
@@ -185,6 +186,10 @@
           <div id="setKeyConflictSummary"></div>
           <div class="setShortcutGrid">
             <div class="shortcutItem" data-act="thumbs"><label>썸네일 패널</label><input class="keycap" data-act="thumbs" readonly><div class="keyConflict"></div></div>
+            <div class="shortcutItem" data-act="workspaceTools"><label>작업 도구 모음</label><input class="keycap" data-act="workspaceTools" readonly><div class="keyConflict"></div></div>
+            <div class="shortcutItem" data-act="inspector"><label>문서 속성 패널 표시/숨기기</label><input class="keycap" data-act="inspector" readonly><div class="keyConflict"></div></div>
+            <div class="shortcutItem" data-act="inspectorFold"><label>문서 속성 패널 접기/펼치기</label><input class="keycap" data-act="inspectorFold" readonly><div class="keyConflict"></div></div>
+            <div class="shortcutItem" data-act="topToolbar"><label>상단 도구 모음</label><input class="keycap" data-act="topToolbar" readonly><div class="keyConflict"></div></div>
             <div class="shortcutItem" data-act="thumb1"><label>썸네일 1열</label><input class="keycap" data-act="thumb1" readonly><div class="keyConflict"></div></div>
             <div class="shortcutItem" data-act="thumb2"><label>썸네일 2열</label><input class="keycap" data-act="thumb2" readonly><div class="keyConflict"></div></div>
             <div class="shortcutItem" data-act="thumb3"><label>썸네일 3열</label><input class="keycap" data-act="thumb3" readonly><div class="keyConflict"></div></div>
@@ -310,38 +315,56 @@
 
 <div class="overlay" id="prOverlay">
   <div class="dialog printDialog" role="dialog" aria-modal="true" aria-labelledby="prTitle">
-    <div class="prSettings">
-      <h3 id="prTitle">인쇄</h3>
-      <div class="prFields">
-        <div id="prDesktopOptions" hidden>
-          <div class="row"><label for="prPrinter">프린터</label><select id="prPrinter"><option>프린터 불러오는 중…</option></select></div>
-          <div class="row"><label for="prCopies">매수</label><input id="prCopies" type="number" min="1" max="999" step="1" value="1"></div>
-          <div class="row"><label for="prPaper">용지</label><select id="prPaper"><option value="auto">자동 (원본 크기)</option></select></div>
-          <div class="row"><label for="prColor">색상</label><select id="prColor"><option value="color">컬러</option><option value="mono">흑백</option></select></div>
-          <div class="row"><label for="prDuplex">인쇄 면</label><select id="prDuplex"><option value="single">단면 인쇄</option><option value="long">양면 · 긴 쪽 넘김</option><option value="short">양면 · 짧은 쪽 넘김</option></select></div>
+    <div class="prHeading">
+      <span class="prMark"><i class="fal fa-print" aria-hidden="true"></i></span>
+      <div class="prIdentity"><h3 id="prTitle">인쇄</h3><div class="prDocument" data-i18n-ignore></div></div>
+      <button type="button" data-pr-action="close">×</button>
+    </div>
+    <div class="prPreviewPanel">
+      <div class="ws-out-head"><svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M7 3H3v4m10-4h4v4M3 13v4h4m10-4v4h-4"/></svg><strong data-pr-label="preview"></strong><span class="prDimensions" data-i18n-ignore></span></div>
+      <div id="prPrevBox" tabindex="-1" title="Ctrl+휠로 확대/축소 · 스페이스바+드래그로 이동"><canvas id="prPreview"></canvas><div id="prPreviewStatus" role="status" hidden></div></div>
+      <div class="prNavBar">
+        <div id="prPreviewNav" class="prPreviewNav pageNavigator" role="group" aria-label="미리보기 페이지 이동">
+          <button type="button" class="btn pageNavButton" id="prPreviewPrev" title="이전 페이지 (A, ←)" aria-keyshortcuts="A ArrowLeft" aria-label="이전 페이지"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg></button>
+          <div class="prPreviewCounter pageNavCounter"><input class="pageNavInput" id="prPreviewPage" type="number" min="1" step="1" value="1" inputmode="numeric" aria-label="인쇄 범위 내 미리보기 순서"><span aria-hidden="true">/</span><span class="pageNavTotal" id="prPreviewTotal">1</span></div>
+          <button type="button" class="btn pageNavButton" id="prPreviewNext" title="다음 페이지 (D, →)" aria-keyshortcuts="D ArrowRight" aria-label="다음 페이지"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m10 6 6 6-6 6"/></svg></button>
         </div>
+        <div id="prPrevLabel"><span>원본 페이지</span> <span id="prPreviewSource">1</span></div>
+        <div class="prMagnify">
+          <button type="button" data-pr-action="out">−</button>
+          <button type="button" data-pr-action="fit"><span id="prPreviewZoom">100%</span><span data-pr-label="fit"></span></button>
+          <button type="button" data-pr-action="in">+</button>
+        </div>
+      </div>
+    </div>
+    <div class="prSettings">
+      <div class="prFields">
+        <div class="row prWide" id="prDesktopOptions" hidden><label for="prPrinter">프린터</label><div class="prWithIcon"><i class="fal fa-print" aria-hidden="true"></i><select id="prPrinter"><option>프린터 불러오는 중…</option></select></div></div>
         <div class="row"><label for="prRange">범위</label><select id="prRange">
           <option value="all">전체 페이지</option><option value="selected">선택 페이지</option><option value="custom">직접 입력</option>
         </select></div>
-        <div class="row" id="prCustomRow" style="display:none"><label for="prCustom">페이지</label><input type="text" id="prCustom" placeholder="예: 1-3, 5, 7"></div>
+        <div class="row prNative"><label for="prCopies">매수</label><div class="prStepper"><button type="button" data-pr-action="fewer">−</button><input id="prCopies" type="number" min="1" max="999" step="1" value="1" required><button type="button" data-pr-action="more">+</button></div></div>
+        <div class="row prWide" id="prCustomRow" style="display:none"><label for="prCustom">페이지</label><input type="text" id="prCustom" placeholder="예: 1-3, 5, 7"></div>
+        <div class="row prNative"><label for="prPaper">용지</label><select id="prPaper"><option value="auto">자동 (원본 크기)</option></select></div>
         <div class="row"><label for="prOrient">방향</label><select id="prOrient">
           <option value="auto">자동 (원본 유지)</option><option value="portrait">세로</option><option value="landscape">가로</option>
         </select></div>
-        <div class="row"><label for="prMode">방식</label><select id="prMode">
+        <div class="row prNative"><label for="prDuplex">인쇄 면</label><select id="prDuplex"><option value="single">단면 인쇄</option><option value="long">양면 · 긴 쪽 넘김</option><option value="short">양면 · 짧은 쪽 넘김</option></select></div>
+        <div class="row prNative"><label for="prColor">색상</label><select id="prColor"><option value="color">컬러</option><option value="mono">흑백</option></select></div>
+        <div class="row prWide prMethods"><span id="prMethodLabel">방식</span><select id="prMode" tabindex="-1" aria-hidden="true">
           <option value="pdf">PDF (선명, 권장)</option><option value="image">이미지 (호환용)</option>
-        </select></div>
-        <div id="prInfo" role="status"></div>
+        </select>
+          <div class="prCards" role="radiogroup" aria-labelledby="prMethodLabel">
+            <label><input type="radio" name="prMethod" value="pdf"><i class="fal fa-file-pdf" aria-hidden="true"></i><span><b>PDF</b><small data-pr-label="pdf"></small></span></label>
+            <label><input type="radio" name="prMethod" value="image"><svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="2" y="2" width="16" height="16" rx="2"/><circle cx="6.5" cy="6.5" r="1.5"/><path d="m2 15 5-5 3 3 4-5 4 5"/></svg><span><b data-pr-label="image"></b><small data-pr-label="compat"></small></span></label>
+          </div>
+        </div>
+        <div class="prOrder" data-i18n-ignore><span data-pr-label="order"></span><span class="prSequence"></span></div>
       </div>
-      <div class="btns"><button class="btn" id="prCancel">취소</button><button class="btn primary" id="prOk">인쇄</button></div>
     </div>
-    <div class="prPreviewPanel">
-      <div id="prPrevBox" tabindex="-1" title="Ctrl+휠로 확대/축소 · 스페이스바+드래그로 이동"><canvas id="prPreview"></canvas><div id="prPreviewStatus" role="status" hidden></div></div>
-      <div id="prPreviewNav" class="prPreviewNav pageNavigator" role="group" aria-label="미리보기 페이지 이동">
-        <button type="button" class="btn pageNavButton" id="prPreviewPrev" title="이전 페이지" aria-label="이전 페이지"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg></button>
-        <div class="prPreviewCounter pageNavCounter"><input class="pageNavInput" id="prPreviewPage" type="number" min="1" step="1" value="1" inputmode="numeric" aria-label="인쇄 범위 내 미리보기 순서"><span aria-hidden="true">/</span><span class="pageNavTotal" id="prPreviewTotal">1</span></div>
-        <button type="button" class="btn pageNavButton" id="prPreviewNext" title="다음 페이지" aria-label="다음 페이지"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m10 6 6 6-6 6"/></svg></button>
-      </div>
-      <div id="prPrevLabel"><span>원본 페이지</span> <span id="prPreviewSource">1</span> · <span id="prPreviewZoom">100%</span></div>
+    <div class="prFooter">
+      <div class="prSummary"><div id="prInfo" role="status"></div><div class="ws-out-estimate" data-i18n-ignore></div></div>
+      <div class="btns"><button class="btn" id="prCancel">취소</button><button class="btn primary" id="prOk"><i class="fal fa-print" aria-hidden="true"></i> 인쇄</button></div>
     </div>
   </div>
 </div>
@@ -413,19 +436,20 @@
   </div>
 </div>
 
-<div id="ctxMenu">
-  <div class="mi" data-cmd="copy"><i class="fal fa-clipboard" aria-hidden="true"></i> 복사 (Ctrl+C)</div>
-  <div class="mi" data-cmd="cut"><i class="fal fa-cut" aria-hidden="true"></i> 잘라내기 (Ctrl+X)</div>
-  <div class="mi" data-cmd="paste"><i class="fal fa-paste" aria-hidden="true"></i> 붙여넣기 (Ctrl+V)</div>
-  <div class="mi" data-cmd="del"><i class="fal fa-trash" aria-hidden="true"></i> 삭제 (Delete)</div>
-  <div class="msep"></div>
-  <div class="mi" data-cmd="blank"><i class="fal fa-file-plus" aria-hidden="true"></i> 빈페이지 추가</div>
-  <div class="mi" data-cmd="rotL">⟲ 왼쪽으로 회전</div>
-  <div class="mi" data-cmd="rotR">⟳ 오른쪽으로 회전</div>
-  <div class="mi" data-cmd="resize"><i class="fal fa-expand-alt" aria-hidden="true"></i> 페이지 크기 변경</div>
-  <div class="mi" data-cmd="crop"><i class="fal fa-border-style" aria-hidden="true"></i> 페이지 자르기</div>
-  <div class="msep"></div>
-  <div class="mi" data-cmd="exportDlg"><i class="fal fa-file-export" aria-hidden="true"></i> 내보내기…</div>
-  <div class="mi" data-cmd="dupImg"><i class="fal fa-images" aria-hidden="true"></i> 이미지 형식으로 복제</div>
-  <div class="mi" data-cmd="printSel"><i class="fal fa-print" aria-hidden="true"></i> 선택 페이지 인쇄</div>
+<div id="ctxMenu" class="wsContextMenu" role="menu" aria-label="페이지 작업">
+  <button type="button" class="mi" data-cmd="copy"><span class="wsCaption">복사</span></button>
+  <button type="button" class="mi" data-cmd="cut"><span class="wsCaption">잘라내기</span></button>
+  <button type="button" class="mi" data-cmd="paste"><span class="wsCaption">붙여넣기</span></button>
+  <button type="button" class="mi" data-cmd="del"><span class="wsCaption">삭제</span></button>
+  <div class="msep" role="separator"></div>
+  <button type="button" class="mi" data-cmd="blank"><span class="wsCaption">빈페이지 추가</span></button>
+  <button type="button" class="mi" data-cmd="rotL"><span class="wsCaption">왼쪽으로 회전</span></button>
+  <button type="button" class="mi" data-cmd="rotR"><span class="wsCaption">오른쪽으로 회전</span></button>
+  <button type="button" class="mi" data-cmd="resize"><span class="wsCaption">페이지 크기 변경</span></button>
+  <button type="button" class="mi" data-cmd="crop"><span class="wsCaption">페이지 자르기</span></button>
+  <div class="msep" role="separator"></div>
+  <button type="button" class="mi" data-cmd="exportDlg"><span class="wsCaption">내보내기…</span></button>
+  <button type="button" class="mi" data-cmd="dupImg"><span class="wsCaption">이미지 형식으로 복제</span></button>
+  <button type="button" class="mi" data-cmd="printSel"><span class="wsCaption">선택 페이지 인쇄</span></button>
+  <button type="button" class="wsContextClose"><span class="wsCaption">닫기</span></button>
 </div>

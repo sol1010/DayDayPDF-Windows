@@ -21,20 +21,17 @@ self.onmessage = async event => {
   try {
     const library = await ensurePdfLib(message.pdfLibUrl);
     const output = await library.PDFDocument.create();
-    const loaded = new Map();
     const mapping = {};
+    const entries = message.references.map(ref => ({src: ref.sourceKey, idx: ref.pageIndex}));
+    // Group references before copyPages so links between extracted pages survive.
+    const copies = await createPageTransfer(library).prepare(output, entries, async key => {
+      const source = message.sources.find(item => item.key === key);
+      if (!source) throw new Error('clipboard source bytes missing');
+      return library.PDFDocument.load(source.bytes, { ignoreEncryption: true, updateMetadata: false });
+    });
     for (let index = 0; index < message.references.length; index++) {
-      const reference = message.references[index];
-      let source = loaded.get(reference.sourceKey);
-      if (!source) {
-        const sourceBytes = message.sources.find(item => item.key === reference.sourceKey)?.bytes;
-        if (!sourceBytes) throw new Error('clipboard source bytes missing');
-        source = await library.PDFDocument.load(sourceBytes, { ignoreEncryption: true });
-        loaded.set(reference.sourceKey, source);
-      }
-      const [page] = await output.copyPages(source, [reference.pageIndex]);
-      output.addPage(page);
-      mapping[reference.key] = output.getPageCount() - 1;
+      output.addPage(copies.get(index));
+      mapping[message.references[index].key] = index;
       if ((index & 3) === 3) self.postMessage({ type: 'progress', requestId: message.requestId, done: index + 1 });
     }
     const pdfBytes = await output.save({ useObjectStreams: false });

@@ -1,6 +1,9 @@
  
 .dialog .row.themeOptions {
-  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; align-items: stretch;
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; align-items: stretch;
+}
+@media (max-width: 520px) {
+  .dialog .row.themeOptions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .themeOptions > label { grid-column: 1 / -1; margin-bottom: 2px; }
 .themeOptions .themeOpt {
@@ -187,6 +190,14 @@
 }
 :root[data-glass] :is(.keyConflict, #setKeyConflictSummary) { color: var(--danger); }
  
+:root[data-theme="white"][data-glass] {
+  --bg: #fff; --panel: #fff; --panel2: #f7f8fa; --glass-opaque: #fff;
+  --glass-surface-translucent: rgb(255 255 255 / 38%);
+  --glass-dialog-translucent: rgb(255 255 255 / 68%);
+  --glass-tint: none;
+}
+:root[data-theme="white"][data-glass] body::before,
+:root[data-theme="white"][data-glass] body::after { content: none; }
 :root[data-theme="dark"][data-glass] {
   color-scheme: dark;
   --bg: #171b22; --panel: #252a34; --panel2: #303743;
@@ -211,41 +222,41 @@
     radial-gradient(ellipse at 76% 103%, #705c9753 0%, #705c9700 57.5%),
     radial-gradient(ellipse at -4% 101%, #4a6d9245 0%, #4a6d9200 51%);
 }
-:root[data-theme="dark"][data-glass] :is(#toolbar, #tabbar, #statusbar, #sidebar, #searchBar) {
+:root:is([data-theme="dark"],[data-theme="black"])[data-glass] :is(#toolbar, #tabbar, #statusbar, #sidebar, #searchBar) {
   border-color: #ffffff1a; box-shadow: inset 0 1px 0 #ffffff1a;
 }
-:root[data-theme="dark"][data-glass] #sideGrip { background: #ffffff09; }
-:root[data-theme="dark"][data-glass] #sideGrip:hover { background: #ffffff26; }
-:root[data-theme="dark"][data-glass] .dtab.active { background: #ffffff12; border-color: var(--border); box-shadow: inset 0 1px 0 #ffffff14; }
-:root[data-theme="dark"][data-glass] .dtab:hover:not(.active) { background: #ffffff09; }
-:root[data-theme="dark"][data-glass] .pageWrap { box-shadow: 0 10px 32px #0003, 0 1px 4px #0002; }
-:root[data-theme="dark"][data-glass] .thumb.selected { background: #ffffff0c; border-color: #a5bad973; box-shadow: inset 0 1px 0 #ffffff14; }
-:root[data-theme="dark"][data-glass] .overlay { background: #070a1433; }
-:root[data-theme="dark"][data-glass] :is(.dialog, #ctxMenu, #tabMenu, #shapeMenu, #objMenu,
+:root:is([data-theme="dark"],[data-theme="black"])[data-glass] #sideGrip { background: #ffffff09; }
+:root:is([data-theme="dark"],[data-theme="black"])[data-glass] #sideGrip:hover { background: #ffffff26; }
+:root:is([data-theme="dark"],[data-theme="black"])[data-glass] .dtab.active { background: #ffffff12; border-color: var(--border); box-shadow: inset 0 1px 0 #ffffff14; }
+:root:is([data-theme="dark"],[data-theme="black"])[data-glass] .dtab:hover:not(.active) { background: #ffffff09; }
+:root:is([data-theme="dark"],[data-theme="black"])[data-glass] .pageWrap { box-shadow: 0 10px 32px #0003, 0 1px 4px #0002; }
+:root:is([data-theme="dark"],[data-theme="black"])[data-glass] .thumb.selected { background: #ffffff0c; border-color: #a5bad973; box-shadow: inset 0 1px 0 #ffffff14; }
+:root:is([data-theme="dark"],[data-theme="black"])[data-glass] .overlay { background: #070a1433; }
+:root:is([data-theme="dark"],[data-theme="black"])[data-glass] :is(.dialog, #ctxMenu, #tabMenu, #shapeMenu, #objMenu,
   #textBar, #shapeTextBar, #drawingBar, #regionBar, #palettePop, #tabList, .fontPicker, .anfypdf-language-menu,
   #btnReaderChrome, #mobileButtonTip, #desktopTabTip) { border-color: #ffffff30; }
-:root[data-theme="dark"][data-glass] .setSide { background: #0000000c; }
-:root[data-theme="dark"][data-glass] #setOverlay .setFooter { background: #ffffff04; }
-:root[data-theme="dark"][data-glass] :is(.themeOpt.sel, .toolbarDisplayChoice:has(input:checked)) {
+:root:is([data-theme="dark"],[data-theme="black"])[data-glass] .setSide { background: #0000000c; }
+:root:is([data-theme="dark"],[data-theme="black"])[data-glass] #setOverlay .setFooter { background: #ffffff04; }
+:root:is([data-theme="dark"],[data-theme="black"])[data-glass] :is(.themeOpt.sel, .toolbarDisplayChoice:has(input:checked)) {
   background: #ffffff12; border-color: #a5bad973; box-shadow: 0 2px 7px #0002, inset 0 1px 0 #ffffff14;
 }
-:root[data-theme="dark"][data-glass] .setNavBtn.active { background: #ffffff12; box-shadow: 0 2px 7px #0002, inset 0 1px 0 #ffffff14; }
-:root[data-theme="dark"][data-glass] :is(.btn.active, #toolbar .btn.active) { background: #8db8ff1f; border-color: #a3c6ff47; color: var(--accent); }
-:root[data-theme="dark"][data-glass] :is(.btn, #btnThumbs, #btnTabList):hover:not(:disabled) { background-color: #ffffff0e; border-color: #ffffff30; }
-:root[data-theme="dark"][data-glass] .btn.primary:hover:not(:disabled) { background: #3475e5; color: #fff; }
-:root[data-theme="dark"][data-glass] .btn.danger:hover:not(:disabled) { background: #b93931; color: #fff; }
-:root[data-theme="dark"][data-glass] :is(.sbtn.vm.active, #betaTag) { background: #ffffff0c; border-color: var(--border); }
-:root[data-theme="dark"][data-glass] :is(.dialog input[type=text], .dialog input[type=password],
+:root:is([data-theme="dark"],[data-theme="black"])[data-glass] .setNavBtn.active { background: #ffffff12; box-shadow: 0 2px 7px #0002, inset 0 1px 0 #ffffff14; }
+:root:is([data-theme="dark"],[data-theme="black"])[data-glass] :is(.btn.active, #toolbar .btn.active) { background: #8db8ff1f; border-color: #a3c6ff47; color: var(--accent); }
+:root:is([data-theme="dark"],[data-theme="black"])[data-glass] :is(.btn, #btnThumbs, #btnTabList):hover:not(:disabled) { background-color: #ffffff0e; border-color: #ffffff30; }
+:root:is([data-theme="dark"],[data-theme="black"])[data-glass] .btn.primary:hover:not(:disabled) { background: #3475e5; color: #fff; }
+:root:is([data-theme="dark"],[data-theme="black"])[data-glass] .btn.danger:hover:not(:disabled) { background: #b93931; color: #fff; }
+:root:is([data-theme="dark"],[data-theme="black"])[data-glass] :is(.sbtn.vm.active, #betaTag) { background: #ffffff0c; border-color: var(--border); }
+:root:is([data-theme="dark"],[data-theme="black"])[data-glass] :is(.dialog input[type=text], .dialog input[type=password],
   .dialog input.keycap, .dialog select, #zoomInput, #pageJump, #searchBar input) { background: #10141b40; border-color: #ffffff26; }
-:root[data-theme="dark"][data-glass] :is(.toolbarSizeOptions, .toolbarStylePreview) { background: #0000001f; }
-:root[data-theme="dark"][data-glass] .dialog .toolbarSizeOptions .toolbarDisplayChoice:has(input:checked) {
+:root:is([data-theme="dark"],[data-theme="black"])[data-glass] :is(.toolbarSizeOptions, .toolbarStylePreview) { background: #0000001f; }
+:root:is([data-theme="dark"],[data-theme="black"])[data-glass] .dialog .toolbarSizeOptions .toolbarDisplayChoice:has(input:checked) {
   background: #ffffff14; border-color: var(--border); box-shadow: 0 2px 7px #0002, inset 0 1px 0 #ffffff14;
 }
-:root[data-theme="dark"][data-glass] :is(#ctxMenu, #tabMenu, #objMenu, #shapeMenu) .mi:hover,
-:root[data-theme="dark"][data-glass] .anfypdf-language-menu button:hover { background: #ffffff0e; color: var(--text); }
-:root[data-theme="dark"][data-glass] :is(select option, #prOverlay input[type=number]) { background: var(--glass-opaque); color-scheme: dark; }
-:root[data-theme="dark"][data-glass] :is(button, input, select, [tabindex]):focus-visible { outline-color: #99c1ffaa; }
-:root[data-theme="dark"][data-glass] #toast { background: #252a34f2; border-color: #ffffff30; }
+:root:is([data-theme="dark"],[data-theme="black"])[data-glass] :is(#ctxMenu, #tabMenu, #objMenu, #shapeMenu) .mi:hover,
+:root:is([data-theme="dark"],[data-theme="black"])[data-glass] .anfypdf-language-menu button:hover { background: #ffffff0e; color: var(--text); }
+:root:is([data-theme="dark"],[data-theme="black"])[data-glass] :is(select option, #prOverlay input[type=number]) { background: var(--glass-opaque); color-scheme: dark; }
+:root:is([data-theme="dark"],[data-theme="black"])[data-glass] :is(button, input, select, [tabindex]):focus-visible { outline-color: #99c1ffaa; }
+:root:is([data-theme="dark"],[data-theme="black"])[data-glass] #toast { background: #252a34f2; border-color: #ffffff30; }
 
 @media (max-width: 768px) {
   :root[data-glass] { --glass-blur: 16px; --glass-dialog-blur: 22px; }

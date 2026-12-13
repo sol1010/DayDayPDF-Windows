@@ -1,3 +1,14 @@
+// Fit and page jumps avoid floating tools. Scrolling and painting use the full viewport.
+export function pageFitRect(viewer) {
+  const rect = viewer.getBoundingClientRect();
+  const style = viewer.ownerDocument.defaultView.getComputedStyle(viewer);
+  const x = parseFloat(style.scrollPaddingLeft) || 0, y = parseFloat(style.scrollPaddingTop) || 0;
+  const left = (rect.left || 0) + x, top = rect.top + y;
+  const width = Math.max(0, viewer.clientWidth - x - (parseFloat(style.scrollPaddingRight) || 0));
+  const height = Math.max(0, viewer.clientHeight - y - (parseFloat(style.scrollPaddingBottom) || 0));
+  return {left,top,width,height,right:left+width,bottom:top+height};
+}
+
 export function createViewportScrollSpace({ viewer, windowObject: win }) {
   let observer = null, space = 0;
   function resize() {
@@ -11,12 +22,13 @@ export function createViewportScrollSpace({ viewer, windowObject: win }) {
   function align(wraps, fromBottom = false) {
     const rects = [...wraps].filter(w => w.style.display !== 'none').map(w => w.getBoundingClientRect());
     if (!rects.length) return;
-    const view = viewer.getBoundingClientRect();
+    const view = pageFitRect(viewer);
     const top = Math.min(...rects.map(r => r.top)), bottom = Math.max(...rects.map(r => r.bottom));
     const height = bottom - top;
-    const offset = height <= viewer.clientHeight - 48
-      ? (top + bottom) / 2 - view.top - viewer.clientHeight / 2
-      : fromBottom ? bottom - view.top - viewer.clientHeight + 24 : top - view.top - 24;
+    const usable = view.height;
+    const offset = height <= usable - 48
+      ? (top + bottom) / 2 - view.top - usable / 2
+      : fromBottom ? bottom - view.top - usable + 24 : top - view.top - 24;
     viewer.scrollTop += offset;
   }
   function mount() {

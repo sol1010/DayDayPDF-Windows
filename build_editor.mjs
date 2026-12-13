@@ -10,6 +10,8 @@ const mainPath = resolve(root, 'src', 'main.js');
 const editorAppPath = resolve(root, 'src', 'editor-app.js');
 const stylePaths = Object.freeze([
   'language-menu.css', 'tokens.css', 'shell.css', 'viewer.css', 'editors.css', 'dialogs.css', 'tutorial.css', 'toolbar-display.css', 'mobile.css', 'page-navigation.css', 'glass-theme.css',
+  'workspaces.css', 'workspace-inspector.css', 'workspace-outline.css', 'workspace-output.css', 'workspace-actions.css',
+  'black-theme.css', 'workspace-surfaces.css',
 ].map(name => resolve(root, 'src', 'styles', name)));
 const editorTemplatePaths = Object.freeze({
   '<!--__PDF_EDITOR_TOOLS_TEMPLATE__-->': resolve(root, 'src', 'ui', 'editor', 'templates', 'editor-tools.html'),

@@ -11,7 +11,8 @@ test('the first head script restores the saved skin before the viewer or vendors
   for (const [theme, glass, expectedTheme, expectedGlass] of [
     ['light', '1', 'light', true], ['dark', '1', 'dark', true],
     ['light', '0', 'light', false], ['dark', '0', 'dark', false],
-    ['white', '1', 'white', false], ['white', '0', 'white', false],
+    ['white', '1', 'white', true], ['white', '0', 'white', false],
+    ['black', '1', 'black', true], ['black', '0', 'black', false],
     ['glass', '0', 'light', true], [null, null, 'dark', true],
   ]) {
     for (const mode of ['0', '1']) {
@@ -28,7 +29,7 @@ test('the first head script restores the saved skin before the viewer or vendors
 
 test('startup reads existing skin without opening the recovery database', async () => {
   const maintenance = await readFile(new URL('../../windows/PdfEditor.Preview/recovery-maintenance.js', import.meta.url), 'utf8');
-  for (const theme of ['white', 'light', 'dark', 'glass', null]) {
+  for (const theme of ['white', 'black', 'light', 'dark', 'glass', null]) {
     for (const glass of ['0', '1', null]) {
       const context = {
         chrome: { webview: { addEventListener() {} } },
@@ -61,18 +62,18 @@ test('a returning tab applies the host theme before acknowledging a painted fram
   const end = source.indexOf("else if (message.cmd === 'dismiss-boot-splash')", start);
   assert.ok(start >= 0 && end > start);
   const apply = source.slice(start, end).trim().replace(/^else /, '');
-  for (const confirmFrame of [false, true]) {
+  for (const [theme, glassEffect] of [['light', false], ['white', true], ['white', false], ['black', true], ['black', false]]) {
     const frames = [], sent = [];
+    const confirmFrame = theme === 'white' || theme === 'black';
     const context = {
-      message: { cmd: 'set-theme', theme: 'light', glassEffect: false, revision: 7, confirmFrame },
-      settings: {}, readThemePreferences: () => ({ theme: 'dark', glassEffect: true }),
+      message: { cmd: 'set-theme', theme, glassEffect, revision: 7, confirmFrame },
       applyTheme(notify) { assert.equal(notify, false); }, syncThemeOpts() {},
       requestAnimationFrame: callback => frames.push(callback),
       desktopHost: { send: message => sent.push(message) },
     };
     runInNewContext(apply, context);
-    assert.equal(context.theme, 'light');
-    assert.equal(context.glassEffect, false);
+    assert.equal(context.theme, theme);
+    assert.equal(context.glassEffect, glassEffect);
     assert.equal(frames.length, confirmFrame ? 1 : 0);
     assert.equal(sent.length, 0);
     if (confirmFrame) {

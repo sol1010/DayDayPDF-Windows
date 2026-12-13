@@ -133,6 +133,7 @@ test('settings adapter fixes every compatibility key and works with a storage fa
     'pdfEditor.palRecent', 'pdfEditor.panelW', 'pdfEditor.printOptions', 'pdfEditor.shapeTextBarPin',
     'pdfEditor.shapeTextBarPos', 'pdfEditor.startupMode', 'pdfEditor.theme',
     'pdfEditor.thumbW', 'pdfEditor.thumbsKey', 'pdfEditor.toolbarDisplay', 'pdfEditor.toolbarSize', 'pdfEditor.tutorialSeen', 'pdfEditor.viewMode',
+    'pdfEditor.workspace', 'pdfEditor.workspaceTheme',
   ]);
   const editorSource = readFileSync(new URL('../../src/editor-app.js', import.meta.url), 'utf8');
   const referencedNames = [...new Set([...editorSource.matchAll(

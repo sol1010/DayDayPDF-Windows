@@ -17,6 +17,7 @@ let html=fs.readFileSync(pc ? 'windows/PdfEditor.Preview/WebApp/view.html' : 'PD
  .replace('https://cdn.jsdelivr.net/npm/@pdf-lib/fontkit@1.1.1/dist/fontkit.umd.min.js','/assets/windows-vendor/fontkit/1.1.1/fontkit.umd.min.js');
 html=html.replace('mountEditorControllers();',`window.pagePositionTest={
  mode:setViewMode,go:gotoPage,zoom:z=>viewportZoom.to(z),
+ frame:()=>pageFitRect(viewer),
  ready:()=>!!editorStore.activeDocument?.fitDone,page:()=>editorStore.currentPage,scale:()=>editorStore.zoom,
  flip:flipPage,tab:i=>switchDoc(editorStore.documents[i]),doc:()=>editorStore.activeDocument?.name,
  dirty:()=>editorStore.dirty,
@@ -49,13 +50,13 @@ html=html.replace('mountEditorControllers();',`window.pagePositionTest={
    const next=mode==='double'?2:1;
    const pan=(index,zoom,fx,fy)=>page.evaluate(({index,zoom,fx,fy})=>{
      pagePositionTest.zoom(zoom);
-     const v=document.querySelector('#viewer'),r=document.querySelector('#pg'+index).getBoundingClientRect(),b=v.getBoundingClientRect();
-     v.scrollLeft+=r.left+fx*r.width-b.left-v.clientWidth/2;
-     v.scrollTop+=r.top+fy*r.height-b.top-v.clientHeight/2;
+     const v=document.querySelector('#viewer'),r=document.querySelector('#pg'+index).getBoundingClientRect(),b=pagePositionTest.frame();
+     v.scrollLeft+=r.left+fx*r.width-b.left-b.width/2;
+     v.scrollTop+=r.top+fy*r.height-b.top-b.height/2;
    },{index,zoom,fx,fy});
    const location=index=>page.evaluate(index=>{
-     const v=document.querySelector('#viewer'),r=document.querySelector('#pg'+index).getBoundingClientRect(),b=v.getBoundingClientRect();
-     return {x:b.left+v.clientWidth/2-r.left,y:b.top+v.clientHeight/2-r.top,zoom:pagePositionTest.scale(),page:pagePositionTest.page()};
+     const r=document.querySelector('#pg'+index).getBoundingClientRect(),b=pagePositionTest.frame(),zoom=pagePositionTest.scale();
+     return {x:(b.left+b.width/2-r.left)/zoom,y:(b.top+b.height/2-r.top)/zoom,zoom,page:pagePositionTest.page()};
    },index);
    const check=async(index,expected)=>{
      const actual=await location(index);
@@ -67,12 +68,13 @@ html=html.replace('mountEditorControllers();',`window.pagePositionTest={
    await pan(0,2.5,.62,.64);await page.waitForTimeout(220);
    const first=await location(0);
    await page.locator('.thumb[data-k="'+next+'"]').dispatchEvent('click');
+   assert.equal(await page.evaluate(()=>pagePositionTest.scale()),first.zoom);
    await pan(next,3.25,.69,.57);await page.waitForTimeout(220);
    const second=await location(next);
    for(let i=0;i<2;i++){
      if(mode==='double')await page.evaluate(()=>pagePositionTest.flip(-1));
      else await page.locator('#pgPrev').dispatchEvent('click');
-     await page.waitForTimeout(220);await check(0,first);
+     await page.waitForTimeout(220);await check(0,{...first,zoom:second.zoom});
      await page.locator('#pageJump').evaluate((input,n)=>{
        input.value=String(n);input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
      },next+1);
@@ -91,6 +93,6 @@ html=html.replace('mountEditorControllers();',`window.pagePositionTest={
      assert.equal(await page.evaluate(()=>pagePositionTest.dirty()),false,label+' reading changed the document');
    }
  }
- assert.deepEqual(errors,[]);console.log('PASS '+label+': three viewing modes, page return, independent zoom, horizontal and vertical position');await context.close();
+ assert.deepEqual(errors,[]);console.log('PASS '+label+': three viewing modes, shared document zoom and per-page reading position');await context.close();
  }}finally{await browser.close();if(server.listening)server.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

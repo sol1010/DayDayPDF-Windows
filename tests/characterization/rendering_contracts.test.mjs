@@ -12,7 +12,40 @@ import { createThumbnailCoordinator } from '../../src/rendering/thumbnail-coordi
 import { createPageLifecycle } from '../../src/rendering/page-lifecycle.js';
 import { createThumbnailWorkerController } from '../../src/rendering/thumbnail-worker-controller.js';
 import { createPageRenderer } from '../../src/rendering/page-renderer.js';
-import { createThumbnailRenderer } from '../../src/rendering/thumbnail-renderer.js';
+import { createThumbnailRenderer, organizerPixelWidth } from '../../src/rendering/thumbnail-renderer.js';
+
+test('organizer sizes contained pages for display density and bounds the long edge', () => {
+  assert.equal(organizerPixelWidth(252,209,1.6,1,168),512);
+  assert.equal(organizerPixelWidth(252,209,1.6,2,168),768);
+  assert.equal(organizerPixelWidth(252,209,.707,1,168),320);
+  assert.equal(organizerPixelWidth(1000,600,2,3,168),1024);
+  assert.equal(organizerPixelWidth(252,209,.05,2,168),51);
+});
+
+test('organizer upgrades a cached sidebar image without enlarging a smaller reading raster', async () => {
+  const page = { src: 1 }, image = {}, canvas = recordingCanvas();
+  const tile = { dataset:{k:'0',rendered:'p'}, _thumbPixelWidth:168, querySelector:()=>image };
+  let width=512, paints=0, hit={ w:168, h:105 };
+  canvas.toBlob=(done,type)=>done({type});
+  const renderer=createThumbnailRenderer({
+    getPageAt:()=>page, getPixelWidth:()=>width, maxPixelWidth:168, makeKey:()=>'p',
+    createCanvas:()=>canvas, getViewport:async()=>({width:800,height:500}),
+    getPageRaster:()=>({canvas:{width:256,height:160},precise:true}),
+    isScrolling:()=>false, cancelCleanup(){}, scheduleCleanup(){}, drawObjects(){},
+    paintPage:async(model,target,scale)=>{ paints++; target.width=800*scale;target.height=500*scale; },
+    cacheGet:()=>hit, cachePut:(src,key,blob,w,h)=>{hit={blob,w,h};},
+    setImage:(el,key,blob,w)=>{el._thumbPixelWidth=w;}, warn:(message,error)=>assert.fail(error)
+  });
+  assert.equal(await renderer.renderThumbnail(tile,true),false);
+  assert.equal(tile._thumbPixelWidth,168);
+  assert.equal(await renderer.renderThumbnail(tile),true);
+  assert.deepEqual(hit,{blob:{type:'image/png'},w:512,h:320});
+  width=168;
+  assert.equal(await renderer.renderThumbnail(tile),true);
+  width=512;
+  assert.equal(await renderer.renderThumbnail(tile),true);
+  assert.equal(paints,1);
+});
 
 function recordingCanvas(width = 100, height = 200) {
   const calls = [];
@@ -333,6 +366,8 @@ test('thumbnail coordinator preserves queue delays, margins, cancellation, cache
 
   coordinator.cachePut(1, 'one', { size: 60 }, 10, 20);
   coordinator.cachePut(2, 'two', { size: 60 }, 20, 10);
+  coordinator.cachePut(2, 'two', { size: 10 }, 10, 5);
+  assert.equal(coordinator.cacheGet('two').w,20);
   const trim = timers.find(timer => timer.delay === 250 && !timer.cleared);
   assert.ok(trim);
   trim.callback();

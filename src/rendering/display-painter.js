@@ -304,6 +304,35 @@ export function createDisplayPainter({ painter, getSource, getWasmBinary, pdfium
       }
     } finally { tile.width = tile.height = 0; }
   }
-  return Object.freeze({ paintRegion, paintPage, paintOutputPage, shutdown, invalidateSource, supported, usesNative, warmup, primeSource, prepareReadingPage,
+  async function drawingRequest(sourceId, message) {
+    const source = getSource(sourceId);
+    if (!supported || !source?.bytes || source.locked || failedSources.has(source)) return null;
+    const bytes = source.bytes;
+    try {
+      const result = await new Promise((resolve, reject) => {
+        queue.push({ sourceId, source, message, resolve, reject });
+        pump();
+      });
+      return getSource(sourceId)?.bytes === bytes ? result : null;
+    } catch (error) {
+      if (error.name !== 'RenderingCancelledException') warn('Drawing scan fallback', error);
+      return null;
+    }
+  }
+  async function drawingStyle(sourceId, index, objectIndex) {
+    const result = await drawingRequest(sourceId, { type: 'drawing-style', index, objectIndex });
+    return result?.pathStyle;
+  }
+  async function scanDrawing(sourceId, index, limit) {
+    const result = await drawingRequest(sourceId, { type: 'drawing-bounds', index, limit });
+    const packed = result?.packed;
+    if (!packed) return null;
+    const objects = [];
+    for (let j = 0; j < packed.length; j += 6) {
+      objects.push({ i: packed[j], type: packed[j+1], b: [packed[j+2], packed[j+3], packed[j+4], packed[j+5]] });
+    }
+    return objects;
+  }
+  return Object.freeze({ scanDrawing, drawingStyle, paintRegion, paintPage, paintOutputPage, shutdown, invalidateSource, supported, usesNative, warmup, primeSource, prepareReadingPage,
     paintThumbnail: (model, canvas, scale, dpr, hook) => paintPage(model, canvas, scale, dpr, hook, { backgroundTask: true }) });
 }

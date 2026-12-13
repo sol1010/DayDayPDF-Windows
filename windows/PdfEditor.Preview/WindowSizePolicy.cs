@@ -2,7 +2,7 @@ namespace PdfEditor.Preview;
 
 public static class WindowSizePolicy
 {
-    public const double MinimumWidth = 1000;
+    public const double MinimumWidth = 1000d * 2 / 3;
     public const double MinimumHeight = 680;
 
     public static (int Width, int Height) MinimumTrackSize(uint dpi, int workWidth, int workHeight)

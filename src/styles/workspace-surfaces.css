@@ -1,0 +1,102 @@
+/* Shared screen surfaces. Leave document marks, focus rings, drag guides and
+   forced-colour borders alone. Transparent borders retain the hit geometry. */
+@media screen and (forced-colors: none) {
+  :root[data-ws-theme] {
+    --ws-shadow-rgb: 24 32 44;
+    --ws-panel-shadow: 0 1px 5px rgb(var(--ws-shadow-rgb) / 12%);
+    --ws-mini-shadow: 0 1px 3px rgb(var(--ws-shadow-rgb) / 9%);
+    --ws-menu-shadow: 0 1px 5px rgb(var(--ws-shadow-rgb) / 16%);
+    --ws-field: rgb(26 34 46 / 5.5%);
+  }
+  :root[data-ws-theme]:is([data-theme=dark],[data-theme=black]) {
+    --ws-shadow-rgb: 0 0 0;
+    --ws-field: rgb(255 255 255 / 8%);
+  }
+
+  /* A single soft shadow around each surface, not around every command. */
+  :root[data-ws-theme] body :is(#toolbar,#statusbar,#wsTools,#workspaceInspector,#wsPageActions),
+  :root[data-ws-theme]:not([data-ws-pages]) #main #sidebar:not(.hidden) {
+    border-color: transparent !important;
+    box-shadow: var(--ws-panel-shadow) !important;
+  }
+  :root[data-ws-theme] #wsTabs,
+  :root[data-office-tabs] body #toolbar {
+    border-color: transparent !important;
+    box-shadow: none !important;
+  }
+  :root[data-ws-theme]:is([data-theme=dark],[data-theme=black]):not([data-ws-pages])
+    #main :is(#sidebar:not(.hidden),#workspaceInspector,#wsTools),
+  :root[data-ws-theme]:is([data-theme=dark],[data-theme=black]):not([data-office]) body :is(#toolbar,#statusbar) {
+    background-color: color-mix(in srgb,var(--ws-surface) 95%,white);
+  }
+  :root[data-ws-theme] #main #sideGrip:not(:hover,.dragging,:focus-visible) { border-color:transparent }
+  :root[data-ws-theme] #viewer .pageWrap, :root[data-ws-theme] #prOverlay #prPreview {
+    box-shadow:var(--ws-panel-shadow);
+  }
+
+  :root[data-ws-theme]:not([data-ws-pages]) #main #sidebar .thumb :is(img,canvas,.blankThumb) {
+    box-shadow:var(--ws-mini-shadow);
+  }
+
+  /* Keep the spacing formerly occupied by separators and the size of controls. */
+  :root[data-ws-theme] :is(#toolbar,#wsTools,#ctxMenu,#objMenu,#tabMenu,#wsFileMenu) :is(.wsDivider,.sep,.msep) {
+    background:transparent;
+  }
+  :root[data-ws-theme] :is(#toolbar,#wsTools,#statusbar,#wsTabs,#wsPageActions) :is(button,#btnHome,.wsOfficeGroup,.pageNavCounter,#pageNavigator,#pageJump,#zoomInput),
+  :root[data-ws-theme] #workspaceInspector :is(.wi-heading,.wi-section,button,select,input,.wi-sample),
+  :root[data-ws-theme] #wsOutline :is(.wo-head,.wo-progress,.wo-input,.wo-jump button),
+  :root[data-ws-theme] :is(.wsPop,.wsChoices,#wsCommandPalette,#wsQuickActions) :is(button,.ws-command-field,.ws-command-info,kbd) {
+    border-color:transparent !important;
+  }
+  :root[data-ws-theme] #workspaceInspector .wi-swatches button[aria-pressed=true]:not(:focus-visible) { outline:none }
+  :root[data-ws-theme] #workspaceInspector .wi-color i { box-shadow:var(--ws-mini-shadow) }
+  :root[data-ws-theme] #workspaceInspector .wi-swatches button[aria-pressed=true]::before {
+    content:'✓'; color:white; font-weight:700; text-shadow:0 1px 3px #000b;
+  }
+  :root[data-ws-theme] #workspaceInspector button[aria-pressed=true]:not(.wi-swatches button),
+  :root[data-ws-theme] .wsChoices .wsBtn[aria-pressed=true] {
+    background-color:var(--ws-soft); color:var(--ws-text); box-shadow:none;
+  }
+  :root[data-ws-theme] #statusbar :is(#pageNavigator,#zoomInput),
+  :root[data-ws-theme] #toolbar .wsSwitch:not(:hover,[aria-expanded=true]),
+  :root[data-ws-theme] .wsChoices .wsBtn:not(:hover,[aria-pressed=true]),
+  :root[data-ws-theme] #wsOutline .wo-input,
+  :root[data-ws-theme] #workspaceInspector :is(.wi-grid button,.wi-zoom button,select,input[type=number]):not(:hover,[aria-pressed=true]),
+  :root[data-ws-theme] #workspaceInspector .wi-section > :is(.wi-sample,button:not(.wi-primary,:hover,[aria-pressed=true])) {
+    background-color:var(--ws-field);
+  }
+
+  /* Popovers and dialogs use slightly more depth to clear the underlying tools. */
+  :root[data-ws-theme] body :is(.wsPop,.wsContextMenu,.wsHint,.dialog,.fontPicker,
+      .anfypdf-language-menu,.dayday-language-menu,#wsCommandPalette,#wsQuickActions,
+      #tabList,#tabMenu,#shapeMenu,#searchBar,#textBar,#shapeTextBar,#regionBar,#palettePop) {
+    border-color:transparent !important;
+    box-shadow:var(--ws-menu-shadow) !important;
+  }
+  :root[data-ws-theme] #workspaceInspector #palettePop { box-shadow:none !important }
+  :root[data-ws-theme] :is(#drawingBar,#lockBar,#windowsAccessBar) {
+    border-color:transparent; box-shadow:var(--ws-panel-shadow);
+  }
+  :root[data-ws-theme] :is(#drawingBar,#textBar,#shapeTextBar,#regionBar,#searchBar,.dialog)
+    :is(.btn,.tbtn,select,input:not([type=radio],[type=checkbox],[type=range]),.tbGrp,.setSide,.setFooter,
+        .setUpdateRow,.setTutorial,.glassEffectChoice,.glassEffectTrack,.toolbarDisplayChoice,.toolbarSizeOptions,
+        .toolbarStylePreview,.themeOpt,.tPrev,.licenseCard,
+        .shortcutItem:not(.conflict),.prPreviewPanel,.prStepper,.prCards label,#prPrevLabel,.ws-out-result,.mgRow) {
+    border-color:transparent !important;
+  }
+  :root[data-ws-theme] #setOverlay .setNavBtn.active { box-shadow:var(--ws-mini-shadow) }
+  :root[data-ws-theme] #setOverlay :is(.themeOpt,.toolbarDisplayChoice,.setTutorial,.glassEffectChoice,.shortcutItem:not(.conflict),.licenseCard) {
+    background-color:var(--ws-field); box-shadow:none;
+  }
+  :root[data-ws-theme] #setOverlay :is(.themeOpt.sel,.themeOpt[aria-pressed=true],.toolbarDisplayChoice:has(input:checked)) {
+    background:var(--ws-soft); color:var(--ws-text);
+  }
+  :root[data-ws-theme] :is(#prOverlay,#documentToolsOverlay,#exOverlay) .row :is(select,input[type=text]),
+  :root[data-ws-theme] #prOverlay :is(.prStepper,.prCards label:not(:has(:checked))) {
+    box-shadow:none; background-color:var(--ws-field);
+  }
+  :root[data-ws-theme=glass]:not([data-theme=dark],[data-theme=black]) #prOverlay
+    :is(.prFields .row select,.prStepper,.prCards label:not(:has(:checked))) {
+    background-color:rgb(255 255 255 / 64%);
+  }
+}

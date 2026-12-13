@@ -1,7 +1,7 @@
 export const createThumbnailCoordinator = ({
   sidebar, renderThumbnail, mainRenderPending, thumbKey, pageForWrap, onNear,
   createBitmap, createObjectUrl, revokeObjectUrl, createObserver,
-  requestFrame, setTimer, clearTimer, now, maxCacheBytes,
+  requestFrame, setTimer, clearTimer, now, maxCacheBytes, sidebarPixelWidth = Infinity,
 }) => {
   const queue = new Set();
   const blobCache = new Map();
@@ -24,6 +24,8 @@ export const createThumbnailCoordinator = ({
 
   function cachePut(sourceId, key, blob, width, height) {
     const previous = blobCache.get(key);
+    // A late sidebar prepass must not overwrite a sharper organizer thumbnail.
+    if (previous && previous.w > width) return;
     if (previous) blobBytes -= previous.bytes;
     blobCache.set(key, {
       sourceId, blob, w: width, h: height, bytes: blob.size, last: now(),
@@ -41,6 +43,7 @@ export const createThumbnailCoordinator = ({
       delete image.dataset.url;
     }
     image.src = blankImage;
+    delete element._thumbPixelWidth;
     delete element.dataset.rendered;
     delete element.dataset.preview;
   }
@@ -48,6 +51,8 @@ export const createThumbnailCoordinator = ({
   function setImage(element, key, blob, width, height, preview = false) {
     const image = element.querySelector('img');
     if (!image) return;
+    if (width > sidebarPixelWidth && !preview && !element._thumbNear) return;
+    element._thumbPixelWidth = preview ? 0 : width;
     const page = pageForWrap(element);
     const w = page?._w1 || width, h = page?._h1 || height;
     if (w > 0 && h > 0) {
@@ -177,7 +182,11 @@ export const createThumbnailCoordinator = ({
     for (const entry of entries) {
       entry.target._thumbNear = entry.isIntersecting;
       if (entry.isIntersecting) { onNear?.(entry.target); enqueue(entry.target); }
-      else queue.delete(entry.target);
+      else {
+        queue.delete(entry.target);
+        // Release large decoded grid images. Their compressed blobs remain in the bounded cache.
+        if (entry.target._thumbPixelWidth > sidebarPixelWidth) clearImage(entry.target);
+      }
     }
   }, { root: sidebar, rootMargin: '220px 0px' });
 
