@@ -1,8 +1,22 @@
-# 무료 · 상업적 이용 가능 · 광고 없음 · 오픈소스
+# anfyPDF for Windows
 
-anfyPDF는 Windows에서 PDF에 글을 쓰고, 페이지와 개체를 편집하고 인쇄할 수 있는 데스크톱 앱입니다. PDF 읽기와 편집은 PC에서 처리합니다.
+[![최신 정식 버전](https://img.shields.io/github/v/release/sol1010/DayDayPDF-Windows?display_name=release&label=latest&color=2563eb)](https://github.com/sol1010/DayDayPDF-Windows/releases/latest)
+[![최신 설치 파일 다운로드 수](https://img.shields.io/github/downloads/sol1010/DayDayPDF-Windows/latest/anfyPDF.Setup.exe?label=downloads%40latest&color=16835f)](https://github.com/sol1010/DayDayPDF-Windows/releases/latest)
+[![라이선스 GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-6366f1)](LICENSE)
 
-## 홈페이지의 편집 테마 예시
+anfyPDF는 개인과 기업 모두 **광고 없이 무료로** 사용할 수 있는 오픈소스 PDF 뷰어·편집기입니다. PDF를 PC에서 열고, 글을 쓰고, 페이지와 개체를 편집하거나 인쇄할 수 있습니다.
+
+**[Windows 10/11 x64용 다운로드](https://github.com/sol1010/DayDayPDF-Windows/releases/latest/download/anfyPDF.Setup.exe)** (`anfyPDF.Setup.exe`) · [최신 버전 변경 사항](https://github.com/sol1010/DayDayPDF-Windows/releases/latest)
+
+> [!IMPORTANT]
+> **anfyPDF의 공식 다운로드 경로는 아래 두 곳뿐입니다.**
+>
+> - 공식 홈페이지 · <https://pdf.dayday.kr/download/>
+> - 공식 GitHub 릴리스 · <https://github.com/sol1010/DayDayPDF-Windows/releases>
+>
+> 처음 설치할 때는 위 링크에서 `anfyPDF.Setup.exe`를 받으세요. 다른 사이트에서 받은 파일은 이름이 같아도 변조됐을 수 있으니 실행하지 마세요.
+
+## 편집 화면
 
 | 라이트 글래스 | 다크 글래스 |
 | :---: | :---: |
@@ -10,7 +24,21 @@ anfyPDF는 Windows에서 PDF에 글을 쓰고, 페이지와 개체를 편집하�
 
 ## 설치
 
-Windows 10/11 x64에서 사용합니다. [릴리스](https://github.com/sol1010/DayDayPDF-Windows/releases)에서 원하는 버전의 `anfyPDF.Setup.exe`를 실행하세요. 앱 화면에는 WebView2 Runtime이 필요합니다.
+다운로드한 `anfyPDF.Setup.exe`를 실행하세요. 릴리스에 함께 있는 `DayDayPDF.Setup.exe`는 이전 버전의 자동 업데이트용입니다. 앱 화면에는 WebView2 Runtime이 필요합니다.
+
+<details>
+<summary>설치 파일이 원본과 같은지 확인하는 방법</summary>
+
+1. [공식 GitHub 릴리스](https://github.com/sol1010/DayDayPDF-Windows/releases)에서 설치 파일과 **같은 버전**의 `SHA256SUMS.txt`를 받으세요.
+2. 설치 파일을 저장한 폴더에서 PowerShell을 열고 아래 명령을 실행하세요.
+
+   ```powershell
+   (Get-FileHash .\anfyPDF.Setup.exe -Algorithm SHA256).Hash
+   ```
+
+3. 출력된 값과 `SHA256SUMS.txt`의 `anfyPDF.Setup.exe` 앞에 적힌 값을 비교하세요. 영문 대소문자는 구분하지 않습니다. 값이 다르면 파일을 실행하지 마세요.
+
+</details>
 
 설치 프로그램은 Windows 기본 드라이버로 anfyPDF 가상 프린터 하나를 등록합니다. 드라이버나 프린터 포트를 추가할 때 Windows에서 관리자 권한을 요청할 수 있습니다. 인쇄 수신기는 로그인할 때 실행됩니다. 수신기가 종료되거나 응답을 멈추면 자동으로 다시 실행해 대기열의 인쇄를 이어서 처리합니다.
 
