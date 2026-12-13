@@ -16,7 +16,7 @@ anfyPDF는 개인과 기업 모두 **광고 없이 무료로** 사용할 수 있
 >
 > 처음 설치할 때는 위 링크에서 `anfyPDF.Setup.exe`를 받으세요. 다른 사이트에서 받은 파일은 이름이 같아도 변조됐을 수 있으니 실행하지 마세요.
 
-## anfyPDF PC 0.1.7 화면 둘러보기
+## anfyPDF PC 화면 둘러보기
 
 같은 PDF의 3쪽을 세 가지 테마로 열었습니다. 이미지를 누르면 원본 크기로 볼 수 있습니다.
 
@@ -38,7 +38,9 @@ anfyPDF는 개인과 기업 모두 **광고 없이 무료로** 사용할 수 있
 
 [작업 환경 설정 화면](docs/screenshots/customize.webp?raw=true)에서 **Studio, Office, Engineering, Focus, Touch, Task Hub** 중 원하는 테마를 고르고 디자인과 색상 모드를 따로 지정할 수 있습니다. 기본 단축키는 썸네일 `F4`, 작업 도구 모음 `F5`, 문서 속성 `F6`, 상단 도구 모음 `F7`입니다.
 
-[공식 홈페이지에서 화면 비교하기](https://pdf.dayday.kr/download/#screens) · [0.1.7 변경 사항](https://github.com/sol1010/DayDayPDF-Windows/releases/tag/v27.0.1.7)
+패널을 켜거나 끄면 열린 탭과 새 탭에 바로 반영되고, 앱을 다시 열어도 유지됩니다. 작업 도구 모음은 작업 환경별로 표시 상태를 기억합니다.
+
+[공식 홈페이지에서 화면 비교하기](https://pdf.dayday.kr/download/#screens) · [최신 변경 사항](https://github.com/sol1010/DayDayPDF-Windows/releases/latest)
 
 ## 설치
 

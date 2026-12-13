@@ -279,7 +279,7 @@ function mountCommandHints({listen,tr,shortcut,toolKeys}) {
 }
 export function mountWorkspaces({ settings, editorStore: store, isViewer, canEdit, shortcut=()=>'', toolKeys, reserved,
   createOfficeRibbon,officeCommands,publishPanels,
-  selectTool, toggleThumbs, gotoPage, onLayout, refreshOrganizer, selectAll, clearSelection, toggleSelect,
+  selectTool, gotoPage, onLayout, refreshOrganizer, selectAll, clearSelection, toggleSelect,
   openPrintDialog, openSizeDialog, openExportDialog, focusThumbnails, allowPrint = () => true }) {
   const root = document.documentElement, body = document.body;
   const el = id => document.getElementById(id);
@@ -293,9 +293,7 @@ export function mountWorkspaces({ settings, editorStore: store, isViewer, canEdi
   const save = (key,val) => { try { settings[key].write(val); } catch {} };
   const prefs = [];
   let layout, officeTab = 'home', pageMode = false, priorHidden = false, currentDoc, priorView;
-  // Like thumbnails, visibility is local to the current window. Focus starts without its editing row.
-  const toolsHidden=new Set(['focus']);
-  let topHidden=false, inspectorHidden=false;
+  let toolsHidden=false, topHidden=false, inspectorHidden=false;
   const language = (s) => s[0].toUpperCase()+s.slice(1);
   const label = tr('테마와 작업 환경', 'Theme and workspace');
   const glassInput = el('setGlassEffect');
@@ -487,7 +485,7 @@ export function mountWorkspaces({ settings, editorStore: store, isViewer, canEdi
     }
     state('thumbs',!sidebar.classList.contains('hidden'),'썸네일','thumbnails','썸네일','Thumbnails');
     state('topToolbar',!topHidden,'상단 도구 모음','top toolbar','상단 바','Top bar');
-    state('workspaceTools',!toolsHidden.has(layout),'작업 도구 모음','workspace toolbar','도구','Tools');
+    state('workspaceTools',!toolsHidden,'작업 도구 모음','workspace toolbar','도구','Tools');
     if(layout==='engineering')state('inspector',!inspectorHidden,'검토 도구함','tool chest','검토','Review');
     else state('inspector',!inspectorHidden,'문서 속성 패널','properties panel','속성','Properties');
     if(publishPanels){
@@ -497,7 +495,7 @@ export function mountWorkspaces({ settings, editorStore: store, isViewer, canEdi
     }
   }
   function syncToolVisibility(){
-    const reader=isViewer(),focus=layout==='focus',hide=toolsHidden.has(layout);
+    const reader=isViewer(),focus=layout==='focus',hide=toolsHidden;
     root.toggleAttribute('data-ws-tools-hidden',hide);
     tools.hidden=reader||(pageMode&&(layout!=='office'||small.matches))||hide;
     tabs.hidden=layout!=='office'||tools.hidden;
@@ -507,29 +505,25 @@ export function mountWorkspaces({ settings, editorStore: store, isViewer, canEdi
     thumb.hidden=pageMode;
     syncPanelButtons();
   }
-  function togglePanel(key) {
-    const b=panelButtons.get(key);
-    if(!b || b.hidden)return;
-    close();
-    if(key==='thumbs')toggleThumbs();
-    if(key==='workspaceTools'){
-      if(toolsHidden.has(layout))toolsHidden.delete(layout);
-      else {
-        toolsHidden.add(layout);
-        el('shapeMenu').style.display='none';
-      }
-      // Return shared commands to the top bar while the work tools are hidden.
-      renderTools();
-      return;
-    }
-    if(key==='inspector'){
-      inspectorHidden=!inspectorHidden;
+  function panelHidden(key) {
+    if(key==='thumbs')return pageMode ? priorHidden : sidebar.classList.contains('hidden');
+    if(key==='workspaceTools')return toolsHidden;
+    return key==='inspector' ? inspectorHidden : topHidden;
+  }
+  function setPanelHidden(key,hidden) {
+    if(key==='thumbs'){
+      if(pageMode)priorHidden=hidden;
+      else sidebar.classList.toggle('hidden',hidden);
+    }else if(key==='workspaceTools'){
+      toolsHidden=hidden;
+      if(hidden)el('shapeMenu').style.display='none';
+    }else if(key==='inspector'){
+      inspectorHidden=hidden;
       root.toggleAttribute('data-ws-inspector-hidden',inspectorHidden);
       if(inspectorHidden && el('workspaceInspector')?.contains(document.activeElement))
         inspectorButton.focus({preventScroll:true});
-    }
-    if(key==='topToolbar'){
-      topHidden=!topHidden;
+    }else if(key==='topToolbar'){
+      topHidden=hidden;
       const active=!publishPanels && panelControls.contains(document.activeElement);
       if(!publishPanels){
         if(topHidden)el('statusbar').prepend(panelControls);
@@ -537,9 +531,34 @@ export function mountWorkspaces({ settings, editorStore: store, isViewer, canEdi
       }
       root.toggleAttribute('data-ws-top-hidden',topHidden);
       (topHidden?el('statusbar'):toolbar).scrollLeft=0;
-      if(active)b.focus({preventScroll:true});
+      if(active)panelButtons.get(key).focus({preventScroll:true});
     }
+  }
+  function refreshPanels(toolsChanged) {
+    if(toolsChanged){renderTools();return;}
     compactNeeded=true;syncPanelButtons();syncFrame();queuePosition();onLayout();
+  }
+  function restorePanels(beforeRender=false) {
+    let changed=false, toolsChanged=false;
+    for(const key of panelButtons.keys()){
+      if(key==='thumbs' && body.classList.contains('tutorialActive'))continue;
+      const hidden=settings.panels.isHidden(key,layout);
+      if(hidden===panelHidden(key))continue;
+      setPanelHidden(key,hidden);
+      changed=true;
+      if(key==='workspaceTools')toolsChanged=true;
+    }
+    if(changed && !beforeRender)refreshPanels(toolsChanged);
+  }
+  function togglePanel(key,remember=true) {
+    if(key==='thumbs' && pageMode){organize(false);return;}
+    const b=panelButtons.get(key);
+    if(!b || b.hidden)return;
+    close();
+    const hidden=!panelHidden(key);
+    if(remember)settings.panels.setHidden(key,layout,hidden);
+    setPanelHidden(key,hidden);
+    refreshPanels(key==='workspaceTools');
   }
   // The spacer keeps the actual reading area in flex layout while the PDF
   // itself scrolls on a separate surface behind the surrounding controls.
@@ -656,7 +675,7 @@ export function mountWorkspaces({ settings, editorStore: store, isViewer, canEdi
     if(isViewer()&&!['openFile','fileMenu','language','preferences','appearance','fitPage','prevPage','nextPage','scrollView','singleView','doubleView'].includes(action))return;
     if(b.parentNode===group&&!pageMode)return;
     if(b.dataset.shape&&(pageMode||el('btnShape').disabled||b.classList.contains('dim')))return;
-    if(['fileMenu','appearance','language'].includes(action)&&topHidden)togglePanel('topToolbar');
+    if(['fileMenu','appearance','language'].includes(action)&&topHidden)togglePanel('topToolbar',false);
     if(b!==owner)close();
     b.click();
   }
@@ -888,6 +907,7 @@ export function mountWorkspaces({ settings, editorStore: store, isViewer, canEdi
   function applyLayout(id) {
     layout=Object.hasOwn(workspaces,id)?id:'studio';
     root.dataset.workspace=layout;
+    restorePanels(true);
     switcher.firstChild.replaceWith(glyph(layout));
     switcher.querySelector('.wsCaption').textContent=workspaces[layout][0];
     officeTab='home';
@@ -924,14 +944,16 @@ export function mountWorkspaces({ settings, editorStore: store, isViewer, canEdi
   contents.observe(toolbar,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden']});
   listen(window,'storage',e=>{
     if (!e.key||e.key==='pdfEditor.workspace') applyLayout(read('workspace'));
+    else if(settings.panels.matches(e.key))restorePanels();
     if (!e.key||e.key==='pdfEditor.workspaceTheme')syncDesign();
   });
+  listen(document,'visibilitychange',()=>{if(!document.hidden)restorePanels();});
   listen(glassInput,'change',syncDesign);
   listen(document,'click',e=>{ if(pageMode && e.target.closest('#btnReaderMode'))organize(false); },true);
   applyLayout(read('workspace'));
   syncShortcuts();
   return {
-    togglePanel,syncPanelButtons,syncShortcuts,runShortcut,
+    togglePanel,restorePanels,syncPanelButtons,syncShortcuts,runShortcut,
     setInspectorAvailable(available){
       if(inspectorButton.hidden === available){
         inspectorButton.hidden = !available;

@@ -126,6 +126,39 @@ test('web clipboard broker keeps editable packets after the source window closes
   target.dispose();
 });
 
+test('panel choices survive reopening, share across tabs and keep each workspace toolbar independent', () => {
+  const data = new Map();
+  const storage = { getItem: k => data.get(k) ?? null, setItem: (k, v) => data.set(k, v) };
+  const first = createSettingsAdapter(storage).panels;
+  const second = createSettingsAdapter(storage).panels;
+  for (const key of ['thumbs', 'topToolbar', 'inspector', 'workspaceTools']) {
+    assert.equal(first.isHidden(key, 'studio'), false);
+    first.setHidden(key, 'studio', true);
+    assert.equal(second.isHidden(key, 'studio'), true);
+    assert.equal(second.isHidden(key, 'office'), key !== 'workspaceTools');
+  }
+  assert.equal(data.size, 4);
+  for (const key of data.keys()) assert.ok(second.matches(key));
+  assert.equal(second.matches('pdfEditor.workspaceTheme'), false);
+  assert.equal(second.isHidden('workspaceTools', 'focus'), true);
+  second.setHidden('workspaceTools', 'focus', false);
+  second.setHidden('topToolbar', 'office', false);
+  const reopened = createSettingsAdapter(storage).panels;
+  assert.equal(reopened.isHidden('workspaceTools', 'focus'), false);
+  assert.equal(reopened.isHidden('workspaceTools', 'studio'), true);
+  assert.equal(reopened.isHidden('topToolbar', 'studio'), false);
+  assert.equal(reopened.isHidden('inspector', 'office'), true);
+  assert.equal(reopened.isHidden('thumbs', 'office'), true);
+});
+
+test('panel defaults tolerate invalid settings and remember changes when storage is unavailable', () => {
+  const panels = createSettingsAdapter({ getItem: () => 'invalid', setItem() { throw Error(); } }).panels;
+  assert.equal(panels.isHidden('thumbs', 'studio'), false);
+  panels.setHidden('thumbs', 'studio', true);
+  assert.equal(panels.isHidden('thumbs', 'office'), true);
+  assert.equal(panels.isHidden('workspaceTools', 'focus'), true);
+});
+
 test('settings adapter fixes every compatibility key and works with a storage fake', () => {
   assert.deepEqual(Object.values(EDITOR_SETTING_KEYS).sort(), [
     'pdfEditor.autosave', 'pdfEditor.barPin', 'pdfEditor.barPos', 'pdfEditor.drawing', 'pdfEditor.dupQ', 'pdfEditor.glassEffect',

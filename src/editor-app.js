@@ -9554,7 +9554,7 @@ async function exportSelectedPages(fmt, signal) {
 $('exImage').onclick = () => exportSelectedPages('img');
 $('exPdf').onclick = () => exportSelectedPages('pdf');
 
-function toggleThumbs() { sidebar.classList.toggle('hidden'); }
+function toggleThumbs() { workspaceShell.togglePanel('thumbs'); }
 function thumbnailOverlay() { return isMobileLayout() && getComputedStyle(sidebar).position === 'absolute'; }
 function updateThumbsTooltip() { $('btnThumbs').title = '썸네일 (' + comboStr(keymap.thumbs) + ')'; }
 updateThumbsTooltip();
@@ -10894,7 +10894,7 @@ function handleEditorShortcut(e) {
       if (thumbnailColumns && sidebar.classList.contains('hidden')) continue;
       e.preventDefault();
       if (WINDOWS_EDIT_SHORTCUT_ACTIONS.has(act) && !requireWindowsEdit()) return;
-      if (act === 'thumbs') toggleThumbs();
+      if (act === 'thumbs') { if (!e.repeat) toggleThumbs(); }
       else if (thumbnailColumns) {
         setThumbnailColumns(thumbnailColumns);
         toast('썸네일 한 줄 ' + thumbnailColumns + '장');
@@ -13874,7 +13874,7 @@ function closeTopUiForBack() {
   if ($('palettePop').style.display !== 'none') { closePalette(); return true; }
   const openMenu = ['ctxMenu', 'tabMenu', 'shapeMenu', 'objMenu'].find(id => $(id).style.display === 'block');
   if (openMenu) { $(openMenu).style.display = 'none'; return true; }
-  if (thumbnailOverlay() && !sidebar.classList.contains('hidden')) { toggleThumbs(); return true; }
+  if (thumbnailOverlay() && !sidebar.classList.contains('hidden')) { sidebar.classList.add('hidden'); return true; }
   return false;
 }
 const dialogHost = createDialogHost({
@@ -13915,7 +13915,7 @@ const pointerGestureRouter = createPointerGestureRouter({
       event.stopPropagation();
       return;
     }
-    if (thumbnailOverlay() && !sidebar.classList.contains('hidden')) toggleThumbs();
+    if (thumbnailOverlay() && !sidebar.classList.contains('hidden')) sidebar.classList.add('hidden');
   },
 });
 
@@ -14207,6 +14207,7 @@ function handleDesktopHostCommand(message) {
     requestBootReveal(wait ? startupPagePlacement : null);
   }
   else if (message.cmd === 'confirm-tab-frame') {
+    workspaceShell.restorePanels();
     requestAnimationFrame(() => requestAnimationFrame(() =>
       desktopHost.send({ type: 'tab-frame-ready', apiVersion: 4 })));
   }
@@ -14799,6 +14800,7 @@ const workspaceShell = mountWorkspaces({
   toolKeys: WORKSPACE_KEYS,
   reserved: combo => Object.values(keymap).some(binding=>binding && comboStr(binding)===combo),
   settings: {
+    panels: settings.panels,
     workspace: { read: () => settings.get('workspace'), write: value => settings.set('workspace', value) },
     workspaceTheme: { read: () => settings.get('workspaceTheme'), write: value => settings.set('workspaceTheme', value) },
   },
@@ -14810,7 +14812,7 @@ const workspaceShell = mountWorkspaces({
   selectTool() { resetTransientEditState(); if (origMode) setOrigMode(false); },
   clearSelection() { editorStore.selectedPages.clear(); refreshThumbSelection(); },
   focusThumbnails() { focusArea = 'sidebar'; },
-  toggleThumbs, gotoPage, selectAll, toggleSelect, openPrintDialog, openSizeDialog, openExportDialog,
+  gotoPage, selectAll, toggleSelect, openPrintDialog, openSizeDialog, openExportDialog,
 });
 const workspaceInspector = mountWorkspaceInspector({
   foldShortcut: () => keymap.inspectorFold ? comboStr(keymap.inspectorFold) : '',
