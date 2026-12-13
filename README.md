@@ -18,19 +18,25 @@ anfyPDF는 개인과 기업 모두 **광고 없이 무료로** 사용할 수 있
 
 ## anfyPDF PC 0.1.7 화면 둘러보기
 
-설계안에서 세 페이지만 골라 출력하는 과정을 예로 들었습니다. 이미지를 누르면 원본 크기로 볼 수 있습니다.
+같은 PDF의 3쪽을 세 가지 테마로 열었습니다. 이미지를 누르면 원본 크기로 볼 수 있습니다.
 
 [![라이트 글래스와 Studio 작업 환경으로 설계안을 연 화면](docs/screenshots/editor-glass-light-1440.webp)](docs/screenshots/editor-glass-light-1440.webp?raw=true)
 
-**Studio**에서는 왼쪽 썸네일로 문서를 넘기고, 아래 도구 모음에서 글자나 그림을 추가합니다. 오른쪽 속성 패널에서 선택한 도구의 설정을 바꿀 수 있습니다.
+아래쪽에 도구 모음을 띄운 **Studio**, 상단 리본을 펼친 **Office**, 양옆에 도구를 둔 **Engineering**입니다. 문서를 열어 둔 채 마음에 드는 테마로 바꿀 수 있습니다.
 
-| Office · 문서 편집 | Engineering · 도면 검토 |
+| Office · 화이트 | Engineering · 다크 글래스 |
 | :---: | :---: |
-| [![화이트 모드에서 탭별로 편집 도구를 모아 둔 Office 리본](docs/screenshots/office.webp)](docs/screenshots/office.webp?raw=true) | [![다크 글래스에서 평면도와 검토 도구함을 연 화면](docs/screenshots/editor-glass-dark-1440.webp)](docs/screenshots/editor-glass-dark-1440.webp?raw=true) |
+| [![화이트 모드에서 탭별로 편집 도구를 모아 둔 Office 리본](docs/screenshots/office.webp)](docs/screenshots/office.webp?raw=true) | [![Engineering 테마에서 동일한 3쪽과 양옆 도구를 보여 주는 화면](docs/screenshots/editor-glass-dark-1440.webp)](docs/screenshots/editor-glass-dark-1440.webp?raw=true) |
+
+**필요한 페이지만 저장하거나 인쇄하기**
+
+페이지 정리에서 3, 5, 7쪽을 선택해 한 파일로 추출하거나 바로 인쇄할 수 있습니다. 인쇄 미리보기에서는 좌우 방향키나 `A`와 `D`로 선택한 페이지만 넘겨 봅니다.
+
 | 페이지 정리 · 3, 5, 7쪽 선택 | 인쇄 미리보기 · 선택한 세 쪽 중 두 번째 |
+| :---: | :---: |
 | [![열두 쪽 중 세 쪽을 고른 페이지 정리 화면](docs/screenshots/organize.webp)](docs/screenshots/organize.webp?raw=true) | [![선택한 평면도의 용지 방향과 인쇄 범위를 확인하는 화면](docs/screenshots/print.webp)](docs/screenshots/print.webp?raw=true) |
 
-[작업 환경 설정 화면](docs/screenshots/customize.webp?raw=true)에서 **Studio, Office, Engineering, Focus, Touch, Task Hub** 중 하나를 고르고 디자인과 색상 모드를 따로 지정할 수 있습니다. 기본 단축키는 썸네일 `F4`, 작업 도구 모음 `F5`, 문서 속성 `F6`, 상단 도구 모음 `F7`입니다.
+[작업 환경 설정 화면](docs/screenshots/customize.webp?raw=true)에서 **Studio, Office, Engineering, Focus, Touch, Task Hub** 중 원하는 테마를 고르고 디자인과 색상 모드를 따로 지정할 수 있습니다. 기본 단축키는 썸네일 `F4`, 작업 도구 모음 `F5`, 문서 속성 `F6`, 상단 도구 모음 `F7`입니다.
 
 [공식 홈페이지에서 화면 비교하기](https://pdf.dayday.kr/download/#screens) · [0.1.7 변경 사항](https://github.com/sol1010/DayDayPDF-Windows/releases/tag/v27.0.1.7)
 
