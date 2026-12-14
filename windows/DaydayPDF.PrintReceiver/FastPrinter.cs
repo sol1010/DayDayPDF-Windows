@@ -253,6 +253,16 @@ internal static class FastPrinter
         EmfPage.Require(pages > 0 && pageStart < 0 && (expected == 0 || expected == pages));
         return pages;
     }
+    internal static int ConvertWithRetry(bool preparing, Func<bool, int> direct, Func<int> replay)
+    {
+        // The queue loop retries a failed live read after spooling finishes.
+        if (preparing) return direct(true);
+        try { return direct(false); }
+        catch (Exception e) when (e is LatePageModeException or InvalidDataException) { }
+        try { return direct(true); }
+        catch (InvalidDataException) { return replay(); }
+    }
+
     private static void Receive(PrinterHandle printer, Job job, string owner, Action<string> open, HashSet<string> delivered, CancellationToken stop)
     {
         long nextQueueCheck = Environment.TickCount64 + 1500;
@@ -309,51 +319,39 @@ internal static class FastPrinter
                 else
                 {
                     EmfPage.Require(job.Mode.Length >= 166 && job.DataType.StartsWith("NT EMF", StringComparison.Ordinal));
-                    int converted = 0;
                     var workbook = WorkbookPictures.ForJob(job.Title);
-                    uint expected = job.Preparing ? 0 : job.Pages;
-                    void Convert(bool defer) => ReadJob(source =>
+                    Job RestartComplete()
                     {
-                        using var dest = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536);
-                        converted = ConvertSpool(source, dest, job.Mode, m => Paper.From(m, DeviceCaps(m)), expected, stop, defer, workbook);
-                        dest.Flush(true);
-                    });
-                    try
-                    {
-                        try { Convert(job.Preparing); }
-                        catch (LatePageModeException)
-                        {
-                            if (!Current(printer, job, owner)) return;
-                            RestartConversion();
-                            Convert(true);
-                        }
-                    }
-                    catch (InvalidDataException)
-                    {
+                        stop.ThrowIfCancellationRequested();
+                        if (State(printer, job, owner) is not { Preparing: false } final) throw new WaitForCompleteException();
                         RestartConversion();
-                        if (State(printer, job, owner) == null) return;
+                        return final;
+                    }
+                    int Direct(bool defer)
+                    {
+                        Job snapshot = defer && !job.Preparing ? RestartComplete() : job;
+                        int count = 0;
+                        ReadJob(source =>
+                        {
+                            using var dest = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536);
+                            count = ConvertSpool(source, dest, snapshot.Mode, m => Paper.From(m, DeviceCaps(m)),
+                                snapshot.Preparing ? 0 : snapshot.Pages, stop, defer, workbook);
+                            dest.Flush(true);
+                        });
+                        return count;
+                    }
+                    int Replay()
+                    {
+                        Job snapshot = RestartComplete();
                         ReceiverProgress.At(ReceiverStage.Converting, job.Id);
                         using var replay = new WindowsPdfReplay(staging, job.Title, workbook);
-                        if (job.Preparing)
-                        {
-                            bool first = true;
-                            ReadJob(source => converted = ReadPages(source, job.Mode, 0, (page, length, settings, token) =>
-                            {
-                                int before = replay.FontRecords;
-                                replay.ReadFonts(page, length, settings, token);
-                                if (!first && replay.FontRecords != before) throw new WaitForCompleteException();
-                                first = false;
-                                page.Position = 0;
-                                replay.Page(page, length, settings, token);
-                            }, stop, true));
-                        }
-                        else
-                        {
-                            ReadJob(source => ReadPages(source, job.Mode, expected, replay.ReadFonts, stop, ignoreModeChanges: true));
-                            ReadJob(source => converted = ReadPages(source, job.Mode, expected, replay.Page, stop, true));
-                        }
+                        int count = 0;
+                        ReadJob(source => ReadPages(source, snapshot.Mode, snapshot.Pages, replay.ReadFonts, stop, ignoreModeChanges: true));
+                        ReadJob(source => count = ReadPages(source, snapshot.Mode, snapshot.Pages, replay.Page, stop, true));
                         replay.Finish(stop);
+                        return count;
                     }
+                    int converted = ConvertWithRetry(job.Preparing, Direct, Replay);
                     if (job.Preparing && (State(printer, job, owner) is not { Preparing: false } final ||
                         (final.Pages != 0 && final.Pages != converted))) throw new WaitForCompleteException();
                     if (converted == 1 && Current(printer, job, owner))
@@ -416,7 +414,8 @@ internal static class FastPrinter
                     stop.ThrowIfCancellationRequested();
                     ReceiverProgress.At(ReceiverStage.Reading, job.Id);
                     try { Receive(printer, job, owner, open, delivered, stop); failed.Remove(job.Key); }
-                    catch (Exception e) when (job.Preparing && e is WaitForCompleteException or InvalidDataException or Win32Exception or EndOfStreamException)
+                    catch (Exception e) when (e is WaitForCompleteException ||
+                        job.Preparing && e is (InvalidDataException or Win32Exception or EndOfStreamException))
                     {
                         waitForComplete.Add(job.Key);
                     }

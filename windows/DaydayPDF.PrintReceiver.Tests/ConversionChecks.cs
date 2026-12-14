@@ -6,6 +6,7 @@ using PdfSharp.Pdf.IO;
 using Staging = receiver::DaydayPDF.PrintReceiver.PrintStaging;
 using ReplaySheet = receiver::DaydayPDF.PrintReceiver.ReplaySheet;
 using Retry = receiver::DaydayPDF.PrintReceiver.FastPrinter.Retry;
+using Fast = receiver::DaydayPDF.PrintReceiver.FastPrinter;
 
 namespace DaydayPDF.PrintReceiver;
 
@@ -185,6 +186,53 @@ internal static class ConversionChecks
         byte[] restoreDc = [34,0,0,0,12,0,0,0,255,255,255,255];
         if (!Prepare(nestedClip).AsSpan().SequenceEqual(Page([.. nativeClip, .. nativeClip, restoreDc, dib, restoreDc, marker])))
             throw new Exception("Nested image clipping discarded a bitmap or its enclosing clip");
+
+        static byte[] Direct(params byte[][] records)
+        {
+            var page = Page(records);
+            BitConverter.GetBytes(10).CopyTo(page, 72);
+            BitConverter.GetBytes(10).CopyTo(page, 76);
+            using var target = new MemoryStream();
+            var result = new receiver::DaydayPDF.PrintReceiver.VectorPdf(target);
+            result.Start();
+            new receiver::DaydayPDF.PrintReceiver.EmfPage(result, new(10, 10, 10, 10, "q 1 0 0 -1 0 10 cm\n"))
+                .Render(new MemoryStream(page), page.Length, default);
+            result.Finish();
+            return target.ToArray();
+        }
+        byte[][] Clip(short left, short right)
+        {
+            var path = clipImage[..^2];
+            path[3] = move.ToArray();
+            BitConverter.GetBytes((int)left).CopyTo(path[3], 8);
+            path[4] = lines.ToArray();
+            short[] points = [right, 1, right, 7, left, 7, left, 1];
+            Buffer.BlockCopy(points, 0, path[4], 28, 16);
+            return path;
+        }
+        var row = new byte[144];
+        int[] values = [81,144,0,0,7,0,1,3,0,0,8,1,80,40,120,24,0,0xCC0020,8,1,40,8,1,0x180001];
+        Buffer.BlockCopy(values, 0, row, 0, values.Length * sizeof(int));
+        for (int i = 120; i < row.Length; i++) row[i] = (byte)i;
+        foreach (var image in new[] { dib, row })
+        {
+            var actual = Direct([.. Clip(1, 7), .. Clip(4, 9), image, restoreClip, restoreClip]);
+            if (!actual.AsSpan().SequenceEqual(Direct([.. Clip(4, 7), image, restoreClip])))
+                throw new Exception("Nested clip differs from intersection");
+            var restored = Direct([.. Clip(1, 7), .. Clip(8, 9), image, restoreClip, image, restoreClip]);
+            if (!restored.AsSpan().SequenceEqual(Direct([.. Clip(1, 7), image, restoreClip])))
+                throw new Exception("Disjoint image visible or enclosing clip lost");
+        }
+        foreach (byte[][] broken in new byte[][][] {
+            [restoreClip], [.. Clip(1, 7), dib], [saveClip, dib, restoreClip],
+            [.. Clip(1, 7), .. Clip(4, 9), row, restoreClip], [clipImage[9]],
+            [.. Enumerable.Range(0, 33).SelectMany(_ => Clip(1, 7)), dib, .. Enumerable.Repeat(restoreClip, 33)]
+        })
+        {
+            try { Direct(broken); throw new Exception("Malformed or excessive bitmap clip accepted"); }
+            catch (InvalidDataException) { }
+        }
+        Console.WriteLine("PASS nested bitmap intersection, empty clips, restore and malformed input");
         try { Prepare(Page([.. clipImage[..^1], .. clipImage])); throw new Exception("Unclosed outer clip accepted"); }
         catch (InvalidDataException) { }
         try { Prepare(Page(clipImage[..^1])); throw new Exception("Missing clip restore accepted"); }
@@ -313,8 +361,34 @@ internal static class ConversionChecks
         }
     }
 
+    private static void ConversionRetryChecks()
+    {
+        var steps = new List<string>();
+        int Direct(bool defer)
+        {
+            steps.Add(defer ? "defer" : "direct");
+            throw new InvalidDataException();
+        }
+        int Replay() { steps.Add("replay"); return 2; }
+        try { Fast.ConvertWithRetry(true, Direct, Replay); throw new Exception("Live read did not wait for completion"); }
+        catch (InvalidDataException) { }
+        if (!steps.SequenceEqual(["defer"])) throw new Exception("Partial input replayed");
+        steps.Clear();
+        if (Fast.ConvertWithRetry(false, defer => defer ? 39 : Direct(false), Replay) != 39 ||
+            !steps.SequenceEqual(["direct"])) throw new Exception("Valid final input replayed");
+        steps.Clear();
+        if (Fast.ConvertWithRetry(false, Direct, Replay) != 2 || !steps.SequenceEqual(["direct", "defer", "replay"]))
+            throw new Exception("Unsupported final input did not use a bounded fallback");
+        steps.Clear();
+        try { Fast.ConvertWithRetry(false, _ => throw new OperationCanceledException(), Replay); throw new Exception("Ignored cancellation"); }
+        catch (OperationCanceledException) { }
+        if (steps.Count != 0) throw new Exception("Cancelled job replayed");
+        Console.WriteLine("PASS live, completed and cancelled conversion routing");
+    }
+
     internal static void Run()
     {
+        ConversionRetryChecks();
         CadPlotChecks.Run();
         MixedVectorChecks();
         StagingChecks();

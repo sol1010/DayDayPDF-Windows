@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.MemoryMappedFiles;
+using System.Runtime.InteropServices;
 using DaydayPDF.Printing;
 using Microsoft.Win32.SafeHandles;
 
@@ -10,6 +11,13 @@ internal enum ReceiverStage { Starting, Queue, Reading, Converting, Opening, Ack
 internal static class ReceiverSupervisor
 {
     private const int PollMs = 1000;
+    private const uint RestartNoReboot = 8;
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int RegisterApplicationRestart(string commandLine, uint flags);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern int UnregisterApplicationRestart();
     internal static string Name(string suffix) => @"Local\DaydayPDF.PrintReceiver." + PrintInbox.UserKey + "." + suffix;
 
     private sealed class ExitSignal : WaitHandle
@@ -36,15 +44,22 @@ internal static class ReceiverSupervisor
         catch (WaitHandleCannotBeOpenedException) { return 0; }
     }
 
-    internal static int Run()
+    internal static int Run(bool recovery = false)
     {
         using var singleton = new Mutex(false, Name("Mutex"), out bool created);
         if (!created) return 0;
+        if (recovery && Mutex.TryOpenExisting(@"Local\DayDayPDF.Setup." + PrintInbox.UserKey, out var setup))
+        {
+            setup.Dispose();
+            return 0;
+        }
         using var stop = new EventWaitHandle(false, EventResetMode.ManualReset, Name("Stop"));
         using var stopped = new EventWaitHandle(false, EventResetMode.ManualReset, Name("Stopped"));
         using var ready = new EventWaitHandle(false, EventResetMode.ManualReset, Name("Ready"));
         uint deferJob = 0;
         int delay = 1;
+        int registration = RegisterApplicationRestart("--recover", RestartNoReboot);
+        Record($"monitor pid={Environment.ProcessId} recovery={recovery} restart={registration}");
         try
         {
             while (!stop.WaitOne(0))
@@ -60,7 +75,13 @@ internal static class ReceiverSupervisor
             }
             return 0;
         }
-        finally { ready.Reset(); stopped.Set(); }
+        finally
+        {
+            if (registration == 0) UnregisterApplicationRestart();
+            Record($"monitor stopped pid={Environment.ProcessId} requested={stop.WaitOne(0)}");
+            ready.Reset();
+            stopped.Set();
+        }
     }
 
     private static void Watch(EventWaitHandle stop, ref uint deferJob)

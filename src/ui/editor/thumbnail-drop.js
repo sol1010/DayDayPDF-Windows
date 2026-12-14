@@ -34,7 +34,7 @@ export function thumbnailSlots(boxes, columnGap, rowGap) {
   };
 }
 
-export function bindThumbnailDrop(sidebar, pages, movePages) {
+export function bindThumbnailDrop(sidebar, pages, movePages, external = null) {
   const line = document.createElement('div');
   line.className = 'thumbInsertion';
   line.setAttribute('aria-hidden', 'true');
@@ -42,11 +42,13 @@ export function bindThumbnailDrop(sidebar, pages, movePages) {
   function clear() {
     point = null;
     line.remove();
+    if (drag?.external) drag = null;
   }
   function finish() {
     drag = null;
     clear();
   }
+  external?.onOfferChange(() => { if (drag?.external) clear(); });
   function locate({ clientX, clientY }) {
     const bounds = sidebar.getBoundingClientRect();
     const size = [sidebar.clientWidth, sidebar.clientHeight, sidebar.scrollHeight].join(':');
@@ -77,14 +79,23 @@ export function bindThumbnailDrop(sidebar, pages, movePages) {
     const tile = event.target.closest('.thumb');
     if (!tile || event.defaultPrevented) return;
     const from = +tile.dataset.k;
+    if (external && !external.begin(from, event.dataTransfer)) {
+      event.preventDefault();
+      return;
+    }
     drag = { from, page:pages()[from] };
-    event.dataTransfer.setData('text/plain', tile.dataset.k);
-    event.dataTransfer.effectAllowed = 'move';
+    if (!external) {
+      event.dataTransfer.setData('text/plain', tile.dataset.k);
+      event.dataTransfer.effectAllowed = 'move';
+    }
   });
   sidebar.addEventListener('dragover', event => {
-    if (!drag || event.dataTransfer.types.includes('Files')) return;
+    if (event.dataTransfer.types.includes('Files')) return;
+    const remote = external?.over(event);
+    if (remote && drag?.external !== remote) drag = { external:remote };
+    if (!drag || drag.external && !remote) return clear();
     event.preventDefault();
-    event.dataTransfer.dropEffect = 'move';
+    event.dataTransfer.dropEffect = drag.external ? 'copy' : 'move';
     point = { clientX:event.clientX, clientY:event.clientY };
     show();
   });
@@ -95,11 +106,13 @@ export function bindThumbnailDrop(sidebar, pages, movePages) {
   sidebar.addEventListener('drop', event => {
     if (!drag || event.dataTransfer.types.includes('Files')) return;
     event.preventDefault();
-    const { from, page } = drag;
+    const { from, page, external: remote } = drag;
     const slot = locate(event);
     finish();
+    if (remote) return external.drop(event, slot?.index ?? 0, remote);
+    external?.end(true);
     if (slot && page && pages()[from] === page) movePages(from, slot.index);
   });
-  window.addEventListener('dragend', finish);
+  window.addEventListener('dragend', e => { external?.end(false, e.dataTransfer?.dropEffect === 'none'); finish(); });
   window.addEventListener('drop', finish);
 }

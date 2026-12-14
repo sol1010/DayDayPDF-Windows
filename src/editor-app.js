@@ -8,6 +8,7 @@ import { createDrawingController } from './ui/editor/drawing-controller.js';
 import { readThemePreferences, applyThemePreferences, isThemeStorageEvent } from './ui/theme-preferences.js';
 import { startPageMarquee } from './ui/editor/page-marquee.js';
 import { bindThumbnailDrop } from './ui/editor/thumbnail-drop.js';
+import { createDesktopPageDrag } from './adapters/desktop-page-drag.js';
 'use strict';
 import {
   ARROW_HEAD_SIZE_MAX, ARROW_HEAD_SIZE_MIN,
@@ -2517,7 +2518,8 @@ const overlayRendererOptions = {
   shapeTextFontFamilyOf: object => (FONTS[object?.font] || FONTS.spoqa).css,
   onImagePending: pageModel => scheduleThumbRefresh(editorStore.pages.indexOf(pageModel)),
 };
-const fragmentView = createRegionFragmentView({ viewer, paint: paintObjectClip });
+const fragmentView = createRegionFragmentView({ viewer,
+  paint: (object, w, h, region) => paintObjectClip(object, w, h, region, true) });
 const overlayCanvasRenderer = createOverlayCanvasRenderer(overlayRendererOptions);
 const outputOverlayRenderer = createOverlayCanvasRenderer({ ...overlayRendererOptions,
   textLayoutOf: createTextOverlayLayout({ document, fontFamilyOf: overlayRendererOptions.shapeTextFontFamilyOf }),
@@ -4239,10 +4241,6 @@ function rebuildAll() {
     const w1 = p._w1 || est.w, h1 = p._h1 || est.h;
     sizeWrap(wrap, w1 * editorStore.zoom, h1 * editorStore.zoom);
     const cv = wrap.querySelector('canvas');
-    if (cv && wrap.dataset.rendered !== renderKey(p)) {
-      cv.style.width = (w1 * editorStore.zoom) + 'px';
-      cv.style.height = (h1 * editorStore.zoom) + 'px';
-    }
     positionMarks(wrap, p);
     if (wrap.dataset.pageId && wrap.dataset.pageId !== p.src + ':' + p.idx) {
       cv.width = 0; cv.height = 0;
@@ -4374,7 +4372,63 @@ sidebar.addEventListener('click', e => {
     gotoPage(k + 1);
   }
 });
-bindThumbnailDrop(sidebar, () => editorStore.pages, movePages);
+function pageDragAllowed() {
+  return windowsAccess.current.canEditCurrentDocuments && !activeDocLocked() &&
+    !pendingObjectEdits() && !document.querySelector('.overlay.show,dialog[open],#spinner.show');
+}
+function capturePageDrag(from) {
+  if (!pageDragAllowed()) { if (activeDocLocked()) lockNotice(); return null; }
+  commitPendingNudge();
+  const doc = editorStore.activeDocument, pages = editorStore.pages;
+  const indexes = editorStore.selectedPages.has(from)
+    ? [...editorStore.selectedPages].sort((a,b) => a-b) : [from];
+  const refs = indexes.map(i => pages[i]);
+  if (!doc || refs.some(p => !p)) return null;
+  const last = editorStore.undoStack.at(-1);
+  const unchanged = () => doc === editorStore.activeDocument && pages === editorStore.pages &&
+    last === editorStore.undoStack.at(-1) && indexes.every((i,j) => pages[i] === refs[j]) && pageDragAllowed();
+  return {
+    count:indexes.length,
+    serialize() {
+      if (!unchanged()) throw new Error('Page selection changed');
+      return serializePageListForClipboard(pageOrganizer.copy(pages, indexes));
+    },
+  };
+}
+function pageDragDestination(index) {
+  if (!pageDragAllowed()) {
+    if (activeDocLocked()) lockNotice();
+    else toast('현재 문서에 페이지를 추가할 수 없습니다.');
+    return null;
+  }
+  const documentAtDrop = editorStore.activeDocument;
+  if (!documentAtDrop && !requireWindowsNewWork()) return null;
+  const pages = editorStore.pages, length = pages.length, at = index ?? length;
+  if (!Number.isInteger(at) || at < 0 || at > length) return null;
+  const before = pages[at-1], after = pages[at];
+  return async (packet, count, live) => {
+    const valid = () => live() && documentAtDrop === editorStore.activeDocument && pageDragAllowed() &&
+      (!documentAtDrop || (pages === editorStore.pages && pages.length === length &&
+        pages[at-1] === before && pages[at] === after));
+    if (!valid()) return false;
+    const data = await materializeClipboardPacket(packet);
+    if (!valid() || !data.pages.length || data.pages.length !== count) { scheduleSrcSweep(); return false; }
+    if (!documentAtDrop) {
+      const doc = newDoc('새 문서');
+      editorStore.documents.push(doc);
+      switchDoc(doc);
+    }
+    insertTransferredPages(data, at);
+    editorStore.lastSelected = at;
+    gotoPage(at + 1, { restore:false });
+    return true;
+  };
+}
+const pageDrag = desktopHost.native && desktopTabToken ? createDesktopPageDrag({
+  windowObject:window, host:desktopHost, tabId:desktopTabToken,
+  capture:capturePageDrag, destination:pageDragDestination, notify:toast,
+}) : null;
+bindThumbnailDrop(sidebar, () => editorStore.pages, movePages, pageDrag);
 let sbScrollV = 0, sbScrollRaf = null;
 function sbScrollLoop() {
   if (!sbScrollV) { sbScrollRaf = null; return; }
@@ -4506,8 +4560,6 @@ function setZoom(z, initialFit = false) {
     if (!p) return;
     const w1 = p._w1 || estZ.w, h1 = p._h1 || estZ.h;
     sizeWrap(w, w1 * editorStore.zoom, h1 * editorStore.zoom);
-    const cv = w.querySelector('canvas');
-    if (cv) { cv.style.width = (w1 * editorStore.zoom) + 'px'; cv.style.height = (h1 * editorStore.zoom) + 'px'; }
     repositionMarks(w, p);
     repositionSearchHits(w);
   });
@@ -8597,19 +8649,23 @@ async function insertClipboardPages(packet, { createDocument = false, name = '�
   }
   if (!editorStore.activeDocument) return false;
   const destination = editorStore.activeDocument;
-  const { pages, sourceId } = await materializeClipboardPacket(packet);
-  if (destination !== editorStore.activeDocument || activeDocLocked()) return false;
+  const data = await materializeClipboardPacket(packet);
+  if (destination !== editorStore.activeDocument || activeDocLocked()) { scheduleSrcSweep(); return false; }
+  const at = pageOrganizer.insertionIndex(editorStore.pages, editorStore.selectedPages);
+  insertTransferredPages(data, at);
+  toast(data.pages.length + '페이지를 ' + (at + 1) + '번 위치에 붙여넣음');
+  return true;
+}
+
+function insertTransferredPages({ pages, sourceId }, at) {
   pages.forEach(page => rekeyPageConnections(page, createConnectorId));
   if (sourceId !== null && !editorStore.activeDocument.srcIds.includes(sourceId))
     editorStore.activeDocument.srcIds.push(sourceId);
   pushUndo();
-  const at = pageOrganizer.insertionIndex(editorStore.pages, editorStore.selectedPages);
   const result = pageOrganizer.insert(editorStore.pages, editorStore.selectedPages, pages, at);
   editorStore.pages = result.pages;
   editorStore.selectedPages = result.selectedIndexes;
   rebuildAll();
-  toast(pages.length + '페이지를 ' + (at + 1) + '번 위치에 붙여넣음');
-  return true;
 }
 
 async function pastePagesFromShellClipboard(options = {}) {
@@ -10405,7 +10461,7 @@ function svgFragmentMark(svg, object) {
   }
 }
 
-async function paintObjectClip(object, pixelsW, pixelsH, region = [0,0,1,1]) {
+async function paintObjectClip(object, pixelsW, pixelsH, region = [0,0,1,1], display = false) {
   const page = await sources.get(object.clipSrc).doc.getPage(object.clipIdx + 1);
   const angle = object.clipRotation || 0, vp = page.getViewport({ scale:1, rotation:angle });
   const box = pageRectToDispRect({}, page.view, angle, object.clipBox);
@@ -10413,10 +10469,17 @@ async function paintObjectClip(object, pixelsW, pixelsH, region = [0,0,1,1]) {
   const scale = Math.min(Math.max(pixelsW/width, pixelsH/height), 16000/Math.max(width,height),
     Math.sqrt(32000000/(width*height)));
   const canvas = document.createElement('canvas');
-  const painter = object.clipAlpha ? pagePainter : displayPainter;
+  const imagePreview = display && object.clipFragment;
+  const painter = object.clipAlpha || imagePreview ? pagePainter : displayPainter;
+  const options = object.clipAlpha ? {background:'rgba(0,0,0,0)'} : {};
+  if (imagePreview) {
+    const limit = Math.min(1, 16000 / Math.max(pixelsW, pixelsH), Math.sqrt(32000000 / (pixelsW * pixelsH)));
+    options.pixelRatio = [Math.max(1,Math.round(pixelsW*limit))/(width*scale),
+      Math.max(1,Math.round(pixelsH*limit))/(height*scale)];
+  }
   await painter.paintRegion({ src:object.clipSrc, idx:object.clipIdx, rot:angle-page.rotate, texts:[] },
     canvas, scale, 1, { x:(box.l+box.w*region[0])*vp.width, y:(box.t+box.h*region[1])*vp.height, width,height },
-    null, object.clipAlpha ? {background:'rgba(0,0,0,0)'} : {});
+    null, options);
   if (object.clipErasures) applyFragmentStrokes(canvas, object.clipErasures, region);
   return canvas;
 }
@@ -14739,6 +14802,7 @@ function disposeEditorControllers() {
   for (const controller of [...editorControllers].reverse()) controller.dispose();
   mergeOpenDocuments.close();
   desktopMerge?.dispose();
+  pageDrag?.dispose();
   dialogHost.dispose();
 }
 

@@ -79,8 +79,26 @@ internal static class UpdateFeedChecks
         try { await feed.DownloadAsync(release, Stream.Null, canceled.Token); throw new Exception("Cancellation ignored"); }
         catch (OperationCanceledException) { }
         CheckInstallerQueue();
+        CheckReceiverRecovery();
         await CheckManualUpdates();
         Console.WriteLine("PASS stable feed, version, redirect, digest, length and cancellation");
+    }
+
+    private static void CheckReceiverRecovery()
+    {
+        string user = "anfyPDF.Test." + Guid.NewGuid().ToString("N");
+        string receiver = @"Local\DaydayPDF.PrintReceiver." + user;
+        int starts = 0;
+        void Check(bool installed = true) => PrintReceiverRecovery.Check(user, () => installed, () => starts++);
+        Check(false);
+        using (new Mutex(false, @"Local\DayDayPDF.Setup." + user)) Check();
+        using (new Mutex(false, receiver + ".Mutex")) Check();
+        using (new Mutex(false, receiver + ".Worker")) Check();
+        if (starts != 0) throw new Exception("Receiver started during setup, recovery or outside an installation");
+        Check();
+        using (new Mutex(false, receiver + ".Mutex")) Check();
+        if (starts != 1) throw new Exception("Missing receiver was not started exactly once");
+        Console.WriteLine("PASS missing receiver recovery, active worker and setup guards");
     }
 
     private static void CheckInstallerQueue()

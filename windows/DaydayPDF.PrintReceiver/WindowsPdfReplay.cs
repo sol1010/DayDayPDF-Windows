@@ -130,8 +130,6 @@ internal sealed class WindowsPdfReplay : IDisposable
         return checked((int)Math.Round(sheet is null ? pixel - targetOffset : pixel * sheet.Scale));
     }
 
-    internal int FontRecords { get; private set; }
-
     internal void ReadFonts(Stream input, int length, byte[] mode, CancellationToken stop)
     {
         Span<byte> header = stackalloc byte[8];
@@ -157,7 +155,6 @@ internal sealed class WindowsPdfReplay : IDisposable
                         buffer.AsSpan(0, 12).CopyTo(record.AsSpan(8));
                         input.ReadExactly(record, 20, size - 20);
                         fonts.Read(record);
-                        FontRecords++;
                         continue;
                     }
                     size -= 12;

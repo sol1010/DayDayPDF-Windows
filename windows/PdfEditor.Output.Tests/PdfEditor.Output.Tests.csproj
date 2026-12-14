@@ -8,6 +8,7 @@
     <Compile Include="../PdfEditor.Preview/PrintPdf.cs" Link="PrintPdf.cs" />
     <Compile Include="..\PdfEditor.Preview\DesktopUpdates.cs" Link="DesktopUpdates.cs" />
     <Compile Include="..\PdfEditor.Preview\GitHubReleaseFeed.cs" Link="GitHubReleaseFeed.cs" />
+    <Compile Include="..\PdfEditor.Preview\PrintReceiverRecovery.cs" Link="PrintReceiverRecovery.cs" />
     <Compile Include="../DaydayPDF.PrintReceiver/SpoolReader.cs" Link="SpoolReader.cs" />
     <Resource Include="..\App.ico" Link="Assets\App.ico" />
     <Compile Include="..\PdfEditor.Preview\NativeTabClosePolicy.cs" Link="NativeTabClosePolicy.cs" />

@@ -33,6 +33,7 @@ const server = http.createServer((req, res) => {
       const result = await page.evaluate(async ({ baseline, index }) => {
         const prefix = baseline ? '/baseline' : '';
         const { createTiledPageRenderer } = await import(prefix + '/src/rendering/tiled-page-renderer.js');
+        const { sizePageWrap } = await import(prefix + '/src/rendering/page-renderer.js');
         const { createPagePainter } = await import(prefix + '/src/rendering/page-painter.js');
         const { createRenderCoordinator } = await import(prefix + '/src/rendering/render-coordinator.js');
         const { createPdfJsReader } = await import('/src/adapters/pdfjs-reader-adapter.js');
@@ -49,7 +50,7 @@ const server = http.createServer((req, res) => {
         const coordinator = createRenderCoordinator({ createObserver: () => ({}), now: () => performance.now(), maxCacheBytes: 128 * 1024 * 1024 });
         const wrap = document.getElementById('pg'), viewer = document.getElementById('viewer');
         wrap.dataset.k = '0'; let paints = 0, previewMs = 0, started;
-        const renderer = createTiledPageRenderer({ getPageAt: () => model, getZoom: () => 3, getSource,
+        const renderer = createTiledPageRenderer({ getPageAt: () => model, getZoom: () => 3, getSource, sizeWrap: sizePageWrap,
           getViewport: painter.getViewport, getViewerRect: () => viewer.getBoundingClientRect(), createCanvas,
           paintPage: async (...args) => { paints++; await painter.paintPage(...args); previewMs = performance.now() - started; },
           paintRegion: async (...args) => { paints++; return painter.paintRegion(...args); },

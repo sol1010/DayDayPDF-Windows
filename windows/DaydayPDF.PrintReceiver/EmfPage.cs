@@ -15,6 +15,7 @@ internal sealed class EmfPage(VectorPdf pdf, Paper paper, WorkbookPictures? work
     private bool driverPath;
     private (int X, int Y)? previous;
     private (int L, int T, int R, int B)? outline, clip;
+    private readonly Stack<(int L, int T, int R, int B)?> clips = new();
     private readonly MemoryStream pending = new();
     private static readonly Regex Colors = new(@"([-+]?(?:\d+(?:\.\d*)?|\.\d+))\s+([-+]?(?:\d+(?:\.\d*)?|\.\d+))\s+([-+]?(?:\d+(?:\.\d*)?|\.\d+))\s+SC\b", RegexOptions.NonBacktracking);
     private static readonly Regex Words = new("[A-Za-z]+", RegexOptions.NonBacktracking);
@@ -145,7 +146,7 @@ internal sealed class EmfPage(VectorPdf pdf, Paper paper, WorkbookPictures? work
 
     private void Bitmap(ReadOnlySpan<byte> r)
     {
-        CloseStyle(); Require(pending.Length == 0 && r.Length >= 80);
+        CloseStyle(); Require(pending.Length == 0 && r.Length >= 80 && (clips.Count == 0 || clip.HasValue));
         var (l, t, right, b) = clip ?? (0, 0, paper.PixelsX, paper.PixelsY);
         int x = I(r, 24), y = I(r, 28), sw = I(r, 40), sh = I(r, 44), off = I(r, 48), cb = I(r, 52), ob = I(r, 56), nb = I(r, 60), dw = I(r, 72), dh = I(r, 76);
         Require(off >= 80 && cb >= 40 && off <= r.Length - cb && ob >= 0 && nb >= 0 && ob <= r.Length - nb &&
@@ -165,6 +166,7 @@ internal sealed class EmfPage(VectorPdf pdf, Paper paper, WorkbookPictures? work
             FlushTiles();
             int stride = checked((bw + 31) / 32 * 4), row = checked((sw + 7) / 8);
             Require((long)stride * bh <= nb);
+            if (l >= right || t >= b) return;
             byte[] data = new byte[checked(row * sh)];
             for (int yy = 0; yy < sh; yy++) r.Slice(ob + (sh - 1 - yy) * stride, row).CopyTo(data.AsSpan(yy * row));
             Write($"q {l} {t} {right - l} {b - t} re W n\n");
@@ -178,7 +180,7 @@ internal sealed class EmfPage(VectorPdf pdf, Paper paper, WorkbookPictures? work
         switch (kind)
         {
             case 19:
-                Require(n >= 2 && BitConverter.ToUInt16(r[16..]) == n - 2);
+                Require(clips.Count == 0 && n >= 2 && BitConverter.ToUInt16(r[16..]) == n - 2);
                 if (pending.Length == 0) FlushTiles();
                 Require(pending.Length + n - 2 <= 1048576);
                 pending.Write(r.Slice(18, n - 2));
@@ -186,10 +188,29 @@ internal sealed class EmfPage(VectorPdf pdf, Paper paper, WorkbookPictures? work
                 if (data.EndsWith("GSE\r\n"u8)) { Vector(data); pending.SetLength(0); }
                 break;
             case 4097:
-                Require(n >= 4);
-                int f = H(r, 16);
-                if (f == 2) { Require(outline != null); clip = outline; }
-                else { Require(f == 1 || (f == 0 && clip == null)); clip = null; outline = null; }
+                Require(n >= 4 && !driverPath && pending.Length == 0);
+                switch (H(r, 16))
+                {
+                    case 0:
+                        Require(clips.Count < 32 && (clips.Count == 0 || clip.HasValue));
+                        clips.Push(clip);
+                        clip = null;
+                        break;
+                    case 2:
+                        Require(clips.Count > 0 && !clip.HasValue && outline.HasValue);
+                        var rect = outline!.Value;
+                        clip = clips.Peek() is { } parent
+                            ? (Math.Max(parent.L, rect.L), Math.Max(parent.T, rect.T),
+                               Math.Min(parent.R, rect.R), Math.Min(parent.B, rect.B))
+                            : rect;
+                        break;
+                    case 1:
+                        Require(clips.Count > 0 && clip.HasValue);
+                        clip = clips.Pop();
+                        break;
+                    default: Require(false); break;
+                }
+                outline = null;
                 break;
             case 4096: Require(n == 0 && !driverPath); driverPath = true; outline = null; break;
             case 4098: Require(driverPath && r.Slice(16, n).SequenceEqual(EndPath)); driverPath = false; break;
@@ -240,7 +261,8 @@ internal sealed class EmfPage(VectorPdf pdf, Paper paper, WorkbookPictures? work
                 }
                 left -= n;
             }
-            Require(ended && !driverPath && pending.Length == 0 && clip == null); CloseStyle(); FlushTiles(); Write("Q\n");
+            Require(ended && !driverPath && pending.Length == 0 && clips.Count == 0 && clip == null);
+            CloseStyle(); FlushTiles(); Write("Q\n");
         }
         pdf.Page(content, images, paper);
     }

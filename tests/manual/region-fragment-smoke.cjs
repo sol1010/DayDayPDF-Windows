@@ -75,7 +75,7 @@ const html=fs.readFileSync('windows/PdfEditor.Preview/WebApp/view.html','utf8')
  async pixels(){
    const dest=editorStore.pages[1],o=dest.texts[0];
    const at=(canvas,x,y)=>Array.from(canvas.getContext('2d').getImageData(Math.min(canvas.width-1,Math.floor(x*canvas.width)),Math.min(canvas.height-1,Math.floor(y*canvas.height)),1,1).data).slice(0,3);
-   const sample=canvas=>[[.24,.25],[.385,.14],[.18,.37],[.48,.33],[.20,.20],[.53,.30],[.5475,.30]].map(([x,y])=>at(canvas,...this.point(x,y)));
+   const sample=canvas=>[[.24,.25],[.385,.14],[.18,.37],[192.625/400,.33],[.20,.20],[.53,.30],[.5475,.30]].map(([x,y])=>at(canvas,...this.point(x,y)));
    const bytes=await buildPdf([dest]), saved=await withRegionSource(bytes,async id=>{
      const canvas=document.createElement('canvas');await displayPainter.paintPage({src:id,idx:0,rot:0,texts:[]},canvas,3);return sample(canvas);
    });
@@ -290,10 +290,18 @@ const html=fs.readFileSync('windows/PdfEditor.Preview/WebApp/view.html','utf8')
    assert.ok(pixels[4][0]>250 && pixels[4][1]>119 && pixels[4][1]<137 && pixels[4][2]<5,'clipped translucent overlay order');
  }
  assert.equal(results.text,'','only visible pixels should be embedded for the region');
+ const eraserTip='[data-eraser-tip]:visible, #workspaceInspector .wi-field select:visible:has(option[value="chisel"])';
+ async function useEraser(tip,target=page,points='20') {
+   await target.locator('#btnDraw').click();
+   await target.locator('[data-ink-brush]:visible, #workspaceInspector .wi-field select:visible:has(option[value="eraser"])').selectOption('eraser');
+   await target.locator(eraserTip).selectOption(tip);
+   const width=target.locator('[data-ink-width]:visible, #workspaceInspector .wi-field input[type="number"]:visible').first();
+   await width.fill(points); await width.blur();
+   assert.equal(await target.locator('[data-ink-width]').inputValue(),points);
+ }
  for(const tip of ['round','square','chisel','soft']){
    await page.evaluate(tip=>{fragmentQA.zoom(1);fragmentQA.transformObject(tip==='chisel'?32:0,tip==='chisel');document.querySelector('#pg1 .obj').scrollIntoView({block:'center',inline:'center'});},tip);
-   await page.locator('#btnDraw').click();await page.locator('[data-ink-brush]').selectOption('eraser');
-   await page.locator('[data-eraser-tip]').selectOption(tip);await page.locator('[data-ink-width]').fill('20');
+   await useEraser(tip);
    const [x,y]=await page.evaluate(()=>fragmentQA.erasePoint());
    await page.mouse.click(x,y);await page.evaluate(()=>fragmentQA.settled());await page.keyboard.press('Escape');
    const [erased]=await page.evaluate(()=>fragmentQA.metadata());
@@ -356,12 +364,11 @@ const html=fs.readFileSync('windows/PdfEditor.Preview/WebApp/view.html','utf8')
    });
  }
  await page.evaluate(()=>{fragmentQA.zoom(1);fragmentQA.transformObject(0,false);document.querySelector('#pg1 .obj').scrollIntoView({block:'center',inline:'center'});});
- await page.locator('#btnDraw').click();await page.locator('[data-ink-brush]').selectOption('eraser');
- await page.locator('[data-eraser-tip]').selectOption('round');await page.locator('[data-ink-width]').fill('20');
+ await useEraser('round');
  const [ex,ey]=await page.evaluate(()=>fragmentQA.erasePoint());
  await page.mouse.move(ex-3,ey);await page.mouse.down();await page.mouse.move(ex+3,ey,{steps:5});await page.mouse.up();
  await page.evaluate(()=>fragmentQA.settled());
- await page.locator('[data-eraser-tip]').selectOption('soft');await page.mouse.click(ex+11,ey);await page.evaluate(()=>fragmentQA.settled());
+ await page.locator(eraserTip).selectOption('soft');await page.mouse.click(ex+11,ey);await page.evaluate(()=>fragmentQA.settled());
  assert.equal((await page.evaluate(()=>fragmentQA.metadata()))[0].clipErasures.length,2);
  await page.keyboard.press('Escape');
  const saved=await page.evaluate(()=>fragmentQA.captureSaved());
@@ -386,8 +393,7 @@ const html=fs.readFileSync('windows/PdfEditor.Preview/WebApp/view.html','utf8')
  assert.ok(reopened.pixels[0].center[2]>245 && reopened.pixels[0].center[0]<10);
  assert.deepEqual(reopened.pixels[1].center,[255,0,0]);
  assert.ok(reopened.pixels[2].gray<=3 && Math.abs(reopened.pixels[2].black-edgeWidths[1].black)<=1);
- await reopenedPage.locator('#btnDraw').click();await reopenedPage.locator('[data-ink-brush]').selectOption('eraser');
- await reopenedPage.locator('[data-eraser-tip]').selectOption('square');await reopenedPage.locator('[data-ink-width]').fill('16');
+ await useEraser('square',reopenedPage,'16');
  const xy=await reopenedPage.evaluate(()=>{const r=document.querySelector('#pg0').getBoundingClientRect(),[x,y]=fragmentQA.probes[1];return [r.left+x*r.width,r.top+y*r.height];});
  await reopenedPage.mouse.click(...xy);await reopenedPage.evaluate(()=>fragmentQA.settled());
  const twice=await reopenedPage.evaluate(()=>fragmentQA.checkReopened());

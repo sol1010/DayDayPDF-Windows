@@ -537,6 +537,11 @@ public partial class MainWindow : Window
             using JsonDocument message = JsonDocument.Parse(e.WebMessageAsJson);
             JsonElement root = message.RootElement;
             string type = GetString(root, "type") ?? string.Empty;
+            if (type is "thumbnail-drag-start" or "thumbnail-drag-end")
+            {
+                UpdatePageDrag(session, root, type == "thumbnail-drag-start");
+                return;
+            }
             if (type == "panel-menu" && GetInt32(root, "apiVersion") == HostApiVersion)
             {
                 session.PanelMenu = root.Clone();
@@ -671,6 +676,7 @@ public partial class MainWindow : Window
                 }
                 SendHostCommand(session, new { cmd = "dismiss-boot-splash", waitForPage = session.PendingOpenPath != null || session.DocPath != null || session.HasDocument });
                 SendWindowResizeState(session);
+                if (_pageDrag is not null) SendPageDragOffer(session);
                 await SendPendingDocumentAsync(session);
                 if (session.PasteClipboardOnReady)
                 {
@@ -1606,6 +1612,7 @@ public partial class MainWindow : Window
         if (_activeSession == session) _activeSession = null;
         NativeTabs.Remove(session);
         PendingIdleFlush.Remove(session.Id);
+        if (_pageDrag?.Source == session) PublishPageDrag(null);
         ShellClipboardBroker.RemovePendingFor(session);
         TabRegistry.Close(session);
         foreach (var id in OutboundBuffers.Where(pair => pair.Value.Session == session).Select(pair => pair.Key).ToArray())
@@ -2702,12 +2709,15 @@ public partial class MainWindow : Window
 
     private void OnWindowDragOver(object sender, DragEventArgs e)
     {
+        if (HandlePageTabDrag(e, drop: false)) return;
+        _pageDragHover = null;
         e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
         e.Handled = true;
     }
 
     private async void OnWindowDrop(object sender, DragEventArgs e)
     {
+        if (HandlePageTabDrag(e, drop: true)) return;
         if (!_onlineLease.Snapshot.CanOpenNewDocuments ||
             e.Data.GetData(DataFormats.FileDrop) is not string[] files) return;
         e.Handled = true;
@@ -3167,6 +3177,7 @@ public partial class MainWindow : Window
         foreach (TabSession session in NativeTabs.ToArray())
         {
             PendingIdleFlush.Remove(session.Id);
+            if (_pageDrag?.Source == session) PublishPageDrag(null);
             ShellClipboardBroker.RemovePendingFor(session);
             TabRegistry.Close(session);
         }

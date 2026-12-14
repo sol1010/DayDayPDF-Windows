@@ -1,5 +1,5 @@
 export function createTiledPageRenderer({
-  getPageAt, getZoom, getSource, getViewport, getViewerRect, createCanvas,
+  getPageAt, getZoom, getSource, getViewport, getViewerRect, createCanvas, sizeWrap,
   paintPage, paintRegion, getDevicePixelRatio, positionMarks, buildLinkLayer,
   repositionSearchHits, enqueue, reportError,
   cacheGet = () => null, cacheCanvas = () => {}, createBitmap, canReuseOverview = () => true,
@@ -58,8 +58,10 @@ export function createTiledPageRenderer({
   }
   function positionTile(canvas, zoom) {
     const { x, y, right, bottom } = canvas._tileRect;
-    Object.assign(canvas.style, { left: x * zoom + 'px', top: y * zoom + 'px',
-      width: (right - x) * zoom + 'px', height: (bottom - y) * zoom + 'px' });
+    const sx = (right - x) * zoom / canvas.width, sy = (bottom - y) * zoom / canvas.height;
+    Object.assign(canvas.style, { left: '0', top: '0', transformOrigin: '0 0',
+      width: canvas.width + 'px', height: canvas.height + 'px',
+      transform: `translate(${x * zoom}px,${y * zoom}px) scale(${sx},${sy})` });
   }
   function retainTiles(wrap, size, zoom) {
     const state = wrap._tiles;
@@ -153,9 +155,8 @@ export function createTiledPageRenderer({
       if (task) { state.task = wrap._task = task; if (stale()) task.cancel(); }
       else { if (wrap._task === finished) wrap._task = null; if (state.task === finished) state.task = null; }
     };
-    wrap.style.width = width + 'px'; wrap.style.height = height + 'px';
+    sizeWrap(wrap, width, height);
     const base = wrap.querySelector('canvas');
-    base.style.width = width + 'px'; base.style.height = height + 'px';
     const hadPage = wrap.dataset.pageId === page.src + ':' + page.idx;
     wrap.dataset.pageId = page.src + ':' + page.idx;
     positionMarks(wrap, page); repositionSearchHits(wrap);
@@ -191,6 +192,9 @@ export function createTiledPageRenderer({
       const pdfPage = await getSource(page.src).doc.getPage(page.idx + 1);
       const rotation = (pdfPage.rotate + page.rot) % 360;
       const bounds = !page.resize && !page.crop && pdfPage._daydayBBoxRotation === rotation ? pdfPage.recordedBBoxes : null;
+      const fullWidth = Math.max(1, Math.round(width * ratio)), fullHeight = Math.max(1, Math.round(height * ratio));
+      const stepX = size.width / fullWidth, stepY = size.height / fullHeight;
+      const pixelRatio = [fullWidth / (width * ratio), fullHeight / (height * ratio)];
       const wanted = visibleTiles(wrap, width, height, ratio);
       const keys = new Set(wanted.map(tile => tile.key));
       for (const [id, canvas] of state.tiles) if (!keys.has(id)) {
@@ -202,13 +206,12 @@ export function createTiledPageRenderer({
         const now = visibleTiles(wrap, width, height, ratio);
         if (!now.some(item => item.key === tile.key)) { enqueue(wrap); break; }
         const canvas = createCanvas();
-        const region = { x: tile.x / (ratio * zoom), y: tile.y / (ratio * zoom),
-          width: tile.w / (ratio * zoom), height: tile.h / (ratio * zoom) };
-        const options = bounds ? { operationsFilter(index) {
-          return !bounds.isEmpty(index) && bounds.minX(index) <= (tile.x + tile.w) / (width * ratio) &&
-            bounds.maxX(index) >= tile.x / (width * ratio) && bounds.minY(index) <= (tile.y + tile.h) / (height * ratio) &&
-            bounds.maxY(index) >= tile.y / (height * ratio);
-        } } : {};
+        const region = { x: tile.x * stepX, y: tile.y * stepY, width: tile.w * stepX, height: tile.h * stepY };
+        const options = { pixelRatio };
+        if (bounds) options.operationsFilter = index =>
+          !bounds.isEmpty(index) && bounds.minX(index) <= (tile.x + tile.w) / fullWidth &&
+          bounds.maxX(index) >= tile.x / fullWidth && bounds.minY(index) <= (tile.y + tile.h) / fullHeight &&
+          bounds.maxY(index) >= tile.y / fullHeight;
         try {
           const tileKey = 'tile:' + renderKey + ':' + tile.key;
           const restored = await restoreRaster(tileKey, canvas, stale);
@@ -218,9 +221,8 @@ export function createTiledPageRenderer({
             if (!stale()) cacheCanvas(page.src, tileKey, canvas, region.width, region.height);
           }
           if (stale()) { canvas.width = canvas.height = 0; return true; }
-          const unit = ratio * zoom;
-          canvas._tileRect = { x: tile.x / unit, y: tile.y / unit,
-            right: (tile.x + tile.w) / unit, bottom: (tile.y + tile.h) / unit };
+          canvas._tileRect = { x: region.x, y: region.y,
+            right: region.x + region.width, bottom: region.y + region.height };
           canvas.style.cssText = 'position:absolute;border-radius:0;pointer-events:none';
           positionTile(canvas, zoom);
           canvas.dataset.tile = tile.key;

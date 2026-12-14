@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createTiledPageRenderer } from '../../src/rendering/tiled-page-renderer.js';
-import { createPageRenderer } from '../../src/rendering/page-renderer.js';
+import { createPageRenderer, sizePageWrap } from '../../src/rendering/page-renderer.js';
 import { createRenderCoordinator } from '../../src/rendering/render-coordinator.js';
 
-function fixture({ maxCacheBytes = 10000000 } = {}) {
+function fixture({ maxCacheBytes = 10000000, dpr = 3 } = {}) {
   const page = { src: 1, idx: 0, rot: 0 }, children = [];
   let zoom = 2, blocker = null;
   const element = () => ({ style: {}, dataset: {}, width: 0, height: 0, setAttribute() {},
@@ -22,12 +22,12 @@ function fixture({ maxCacheBytes = 10000000 } = {}) {
   const coordinator = createRenderCoordinator({ createObserver: () => ({}), now: () => 0, maxCacheBytes });
   const renderer = createTiledPageRenderer({
     getPageAt: () => page, getZoom: () => zoom, getSource: () => ({ doc: { getPage: async () => ({ rotate: 0 }) } }),
-    getViewport: async () => ({ width: 1000, height: 1500 }),
+    sizeWrap: sizePageWrap, getViewport: async () => ({ width: 1000, height: 1500 }),
     getViewerRect: () => ({ left: 0, top: 0, right: 390, bottom: 844, width: 390, height: 844 }),
-    createCanvas: element, getDevicePixelRatio: () => 3,
+    createCanvas: element, getDevicePixelRatio: () => dpr,
     paintPage: async (p, c) => { previews.push(p.idx); c.width = 800; c.height = 1200; },
-    paintRegion: async (p, c, z, ratio, region) => {
-      ratios.push(ratio); c.width = Math.round(region.width * z * ratio); c.height = Math.round(region.height * z * ratio);
+    paintRegion: async (p, c, z, ratio, region, hook, {pixelRatio: [sx, sy]}) => {
+      ratios.push(ratio); c.width = Math.round(region.width * z * ratio * sx); c.height = Math.round(region.height * z * ratio * sy);
       if (blocker) { const wait = blocker; blocker = null; await wait; }
     }, positionMarks() {}, buildLinkLayer() {}, repositionSearchHits() {},
     enqueue: w => queued.push(w), reportError: e => { throw e; },
@@ -50,7 +50,8 @@ test('zoom keeps completed pixels until replacement tiles cover the viewport, at
   f.zoom(3);
   assert.ok(old.every(c => c.width > 0 && c.parent), 'zoom must not clear completed canvases');
   assert.equal(f.wrap._tiles.layer.style.transform, 'scale(1.5)');
-  assert.equal(parseFloat(old[0].style.width), old[0].width / 3);
+  const scale = Number(old[0].style.transform.match(/scale\(([^,]+)/)[1]);
+  assert.ok(Math.abs(parseFloat(old[0].style.width) * scale - old[0].width / 3) < 1e-8);
   let resume; f.block(new Promise(resolve => { resume = resolve; }));
   const next = f.render(); await new Promise(resolve => setImmediate(resolve));
   assert.ok(f.wrap._tileFallback.tiles.size > 0, 'old pixels remain while the first new tile is pending');
@@ -82,6 +83,27 @@ test('returning to a released drawing restores preview and tiles without any PDF
   await f.render();
   assert.equal(f.ratios.length, paints * 2, 'source invalidation must discard cached tiles');
   assert.equal(f.previews.length, previews + 1);
+});
+
+test('fractional zoom maps full and tiled canvases back to the same page space', async () => {
+  const f = fixture({ dpr: 1.25 });
+  for (const z of [3.4797, 5.2842, 3.4797]) {
+    f.zoom(z);
+    await f.render();
+    const width = 1000 * z, height = 1500 * z;
+    const [sx, sy] = f.base.style.transform.slice(6, -1).split(',').map(Number);
+    assert.ok(Math.abs(parseFloat(f.base.style.width) * sx - width) < 1e-8);
+    assert.ok(Math.abs(parseFloat(f.base.style.height) * sy - height) < 1e-8);
+    const tiles = [...f.wrap._tiles.tiles.values()];
+    assert.ok(tiles.length > 1);
+    for (const tile of tiles) {
+      const [x, y, ax, ay] = tile.style.transform.match(/[-+\de.]+(?=px|,|\))/g).map(Number);
+      assert.ok(Math.abs(ax * Math.round(width * 1.25) - width) < 1e-8);
+      assert.ok(Math.abs(ay * Math.round(height * 1.25) - height) < 1e-8);
+      assert.ok(Math.abs(x / ax - Math.round(x / ax)) < 1e-8);
+      assert.ok(Math.abs(y / ay - Math.round(y / ay)) < 1e-8);
+    }
+  }
 });
 
 test('tile snapshots respect the shared byte limit and changed rotation cannot reuse old pixels', async () => {

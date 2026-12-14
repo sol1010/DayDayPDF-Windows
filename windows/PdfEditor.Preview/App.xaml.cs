@@ -5,6 +5,7 @@ namespace PdfEditor.Preview;
 public partial class App : Application
 {
     private SingleInstanceCoordinator? _singleInstance;
+    private readonly CancellationTokenSource _receiverWatch = new();
 
     internal DesktopUpdates? Updates { get; private set; }
     private bool _sessionEnding;
@@ -52,6 +53,8 @@ public partial class App : Application
         window.Show();
         Updates.Start();
         window.EnqueueLaunchRequest(request);
+        var stop = _receiverWatch.Token;
+        _ = Task.Run(() => PrintReceiverRecovery.WatchAsync(stop));
     }
 
     protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
@@ -62,6 +65,8 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _receiverWatch.Cancel();
+        _receiverWatch.Dispose();
         Updates?.Exit(e.ApplicationExitCode == 0 && !_sessionEnding);
         _singleInstance?.Dispose();
         PdfEditor.Preview.MainWindow.ShutdownControllerParkingHost();

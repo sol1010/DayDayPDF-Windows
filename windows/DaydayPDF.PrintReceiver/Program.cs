@@ -17,6 +17,7 @@ internal static class Program
                 int.TryParse(resolution, out int dpi) && dpi is >= 0 and <= 9600)
                 return ZyxCadPlot.Run(drawing, ticks, spool, native, dpi);
             if (args is ["--stop"]) return ReceiverSupervisor.Stop();
+            if (args is ["--recover"]) return ReceiverSupervisor.Run(recovery: true);
             if (args is ["--worker", var token, var parent, var deferred] && Guid.TryParseExact(token, "N", out _)
                 && int.TryParse(parent, out int pid) && uint.TryParse(deferred, out uint job))
                 return ReceiverSupervisor.Worker(token, pid, job);
