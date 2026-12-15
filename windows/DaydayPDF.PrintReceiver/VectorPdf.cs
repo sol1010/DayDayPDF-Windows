@@ -12,6 +12,17 @@ internal sealed class VectorPdf(Stream output)
     internal static void Write(Stream target, string text) => target.Write(Encoding.ASCII.GetBytes(text));
 
     internal void Start() => Write(output, "%PDF-1.7\n");
+
+    internal (long Position, int Objects) Checkpoint() => (output.Position, offsets.Count);
+
+    internal void Rollback((long Position, int Objects) before)
+    {
+        if (offsets.Count == before.Objects) return;
+        offsets.RemoveRange(before.Objects, offsets.Count - before.Objects);
+        output.SetLength(before.Position);
+        output.Position = before.Position;
+    }
+
     private int Object(int id = 0)
     {
         if (id == 0) { id = offsets.Count; offsets.Add(0); }

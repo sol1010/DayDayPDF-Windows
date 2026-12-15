@@ -26,6 +26,12 @@ export function createDisplayPainter({ painter, getSource, getWasmBinary, pdfium
   setTimer = setTimeout, clearTimer = clearTimeout,
   createCanvas = () => new OffscreenCanvas(1, 1) }) {
   const eligibility = new WeakMap(), failedSources = new WeakSet(), queue = [], tasks = new Map();
+  const outputRows = width => Math.max(1, Math.floor(8000000 / width));
+  function copySize(width, height, scale) {
+    width = Math.round(width * scale); height = Math.round(height * scale);
+    if (width > 0 && height > 0 && Math.max(width, height) <= 12000 && width * height <= 10000000)
+      return { width, height, rows: outputRows(width) };
+  }
   let session = null, starting = null, active = null, busy = false, epoch = 0, idle = null;
   const cancelled = () => Object.assign(new Error('Display rendering cancelled'), { name: 'RenderingCancelledException' });
   function stopWorker() {
@@ -35,6 +41,7 @@ export function createDisplayPainter({ painter, getSource, getWasmBinary, pdfium
   }
   function cancelJob(job) {
     job.cancelled = true;
+    job.resume?.();
     const index = queue.indexOf(job);
     if (index >= 0) { queue.splice(index, 1); job.reject(cancelled()); }
     if (active === job) stopWorker();
@@ -132,7 +139,7 @@ export function createDisplayPainter({ painter, getSource, getWasmBinary, pdfium
         queue.sort((a, b) => priority(a) - priority(b));
         const job = active = queue.shift();
         try {
-          if (job.prepare && !job.prepare()) continue;
+          if (job.prepare && !job.prepare()) { job.resolve({}); continue; }
           const current = await ready();
           if (job.cancelled) throw cancelled();
           if (current.source !== job.source || current.sourceBytes !== job.source.bytes) {
@@ -143,10 +150,18 @@ export function createDisplayPainter({ painter, getSource, getWasmBinary, pdfium
             current.sourceBytes = sourceBytes; current.pageIndex = -1;
           }
           if (job.cancelled) throw cancelled();
+          if (job.opening) {
+            await request(current, { type: 'size', index: job.message.index });
+            await job.opening;
+            if (job.cancelled || !job.prepare()) throw cancelled();
+          }
           if (job.openingSize) {
             const { width, height } = await request(current, { type: 'size', index: job.message.index });
             if (job.cancelled) throw cancelled();
             Object.assign(job.message, job.openingSize(width, height));
+            if (job.message.copyScale && job.message.width <= width * job.message.copyScale &&
+                job.message.height <= height * job.message.copyScale)
+              job.message.copyRaster = copySize(width, height, job.message.copyScale);
           }
           const result = await request(current, job.message);
           if (job.cancelled) { result.image?.close(); throw cancelled(); }
@@ -173,6 +188,10 @@ export function createDisplayPainter({ painter, getSource, getWasmBinary, pdfium
   async function paintRegion(model, canvas, scale, dpr = 1, region = null, hook = null, options = {}) {
     let stopped = false, job = null, fallbackTask = null;
     const task = { cancel() { stopped = true; fallbackTask?.cancel(); if (job) cancelJob(job); } };
+    const opening = options.copyOnly && options.readingAhead && options.opening && new Promise(resolve => {
+      task.resume = () => resolve();
+      options.opening.then(task.resume, task.resume);
+    });
     const trackFallback = (next, finished) => {
       if (next) { fallbackTask = next; if (stopped) next.cancel(); }
       else if (fallbackTask === finished) fallbackTask = null;
@@ -194,8 +213,18 @@ export function createDisplayPainter({ painter, getSource, getWasmBinary, pdfium
             fullHeight: Math.max(1, Math.round(spec.viewport.height * ay)),
             x: Math.round((spec.viewport.offsetX || 0) * ax), y: Math.round((spec.viewport.offsetY || 0) * ay),
             rotation: (((model.rot || 0) / 90) % 4 + 4) % 4 };
+          if (options.copyScale >= scale * dpr && !region && !model.crop && !model.resize &&
+              !options.samples && !options.pixelRatio) {
+            message.copyRaster = copySize(spec.width, spec.height, options.copyScale);
+          }
+          if (options.copyOnly) {
+            if (!message.copyRaster) return;
+            message.copyOnly = true;
+            if (options.readingAhead) message.readingAhead = true;
+          }
           const result = await new Promise((resolve, reject) => {
-            job = { source, sourceId: model.src, message, background: !!options.backgroundTask, resolve, reject, cancelled: false };
+            job = { source, sourceId: model.src, message, background: !!options.backgroundTask,
+              prepare: options.copyOnly, opening, resume: task.resume, resolve, reject, cancelled: false };
             queue.push(job);
             if (!job.background && (active?.background || active?.prepare) &&
                 (active.source !== source || active.message.index !== model.idx)) cancelJob(active);
@@ -203,16 +232,19 @@ export function createDisplayPainter({ painter, getSource, getWasmBinary, pdfium
           });
           try {
             if (stopped) throw cancelled();
+            if (options.copyOnly && !result.image) return;
             canvas.width = result.image.width; canvas.height = result.image.height;
             canvas.getContext('2d').drawImage(result.image, 0, 0);
-          } finally { result.image.close(); }
-          return;
+          } finally { result.image?.close(); }
+          return result.copyRaster;
         } catch (error) {
           if (error?.name === 'RenderingCancelledException') throw error;
+          if (options.copyOnly) return;
           failedSources.add(source); warn('Display worker fallback:', error);
         }
       }
       if (stopped) throw cancelled();
+      if (options.copyOnly) return;
       await painter.paintRegion(model, canvas, scale, dpr, region, trackFallback, options);
       if (options.samples) {
         const samples = options.samples, w = canvas.width / samples, h = canvas.height / samples;
@@ -292,7 +324,7 @@ export function createDisplayPainter({ painter, getSource, getWasmBinary, pdfium
     }
     canvas.width = width; canvas.height = height;
     const tile = createCanvas(), context = canvas.getContext('2d');
-    const rows = Math.max(1, Math.floor(8000000 / width));
+    const rows = outputRows(width);
     try {
       for (let y = 0; y < height; y += rows) {
         check();

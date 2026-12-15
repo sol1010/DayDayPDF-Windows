@@ -11,7 +11,7 @@ import { createRenderCoordinator } from '../../src/rendering/render-coordinator.
 import { createThumbnailCoordinator } from '../../src/rendering/thumbnail-coordinator.js';
 import { createPageLifecycle } from '../../src/rendering/page-lifecycle.js';
 import { createThumbnailWorkerController } from '../../src/rendering/thumbnail-worker-controller.js';
-import { createPageRenderer } from '../../src/rendering/page-renderer.js';
+import { createPageRenderer, readingQuality } from '../../src/rendering/page-renderer.js';
 import { createThumbnailRenderer, organizerPixelWidth } from '../../src/rendering/thumbnail-renderer.js';
 
 test('organizer sizes contained pages for display density and bounds the long edge', () => {
@@ -135,6 +135,54 @@ test('page painter keeps blank, resize, crop, and generation task hooks at its b
   assert.equal(temporaryCanvases.length, 0);
   assert.equal(renderCalls[1].viewport.offsetX, 140);
   assert.equal(renderCalls[1].viewport.offsetY, -100);
+});
+
+test('reading preserves render detail but leaves at most a 2:1 reduction to the compositor', () => {
+  for (const [zoom, device, expected] of [[.5, 1, 4.5], [1, 1, 2.25], [1.5, 1, 2], [1, 3, 3]]) {
+    const quality = readingQuality(400, 560, zoom, device);
+    assert.equal(quality.renderDpr, expected);
+    assert.equal(quality.outputDpr, Math.min(expected, device * 2));
+    assert.equal(quality.smoothingMix, 0);
+  }
+  const capped = readingQuality(1600, 1600, 1, 2);
+  assert.equal(capped.renderDpr, 1.25);
+  assert.equal(capped.outputDpr, capped.renderDpr);
+  assert.equal(readingQuality(10000, 10, 1, 1).outputDpr, 1.6);
+});
+
+test('the fallback reader shows screen pixels first and caches only the full resolution page', async () => {
+  const page = { src: 1, idx: 0, rot: 0, _w1: 400, _h1: 560 };
+  const canvas = recordingCanvas(0, 0);
+  canvas.style = {};
+  const wrap = { dataset: { k: '0' }, style: {}, querySelector: () => canvas };
+  const painted = [], displayed = [], cached = [];
+  const pdfPage = {
+    rotate: 0,
+    getViewport: ({ scale }) => ({ width: 400 * scale, height: 560 * scale }),
+    render({ viewport }) {
+      painted.push([viewport.width, viewport.height]);
+      return { promise: Promise.resolve() };
+    },
+  };
+  const getSource = () => ({ doc: { getPage: async () => pdfPage } });
+  const createCanvas = () => recordingCanvas(0, 0);
+  const painter = createPagePainter({ getSource, createCanvas });
+  const renderer = createPageRenderer({
+    getPageAt: () => page, getZoom: () => .75, getDevicePixelRatio: () => 1.25,
+    getSource, createCanvas, makeKey: () => 'page', cancelCleanup() {}, paintThumbPreview() {},
+    cacheHas: () => false, cacheGet: () => null,
+    cacheCanvas: (src, key, c, w, h) => cached.push([c.width, c.height, w, h]),
+    blitPagePreview(...args) {
+      painter.blitPagePreview(...args);
+      displayed.push([canvas.width, canvas.height]);
+    },
+    positionMarks() {}, buildLinkLayer() {}, repositionSearchHits() {}, reportError: assert.fail,
+  });
+  await renderer.renderPage(wrap);
+  assert.deepEqual(painted, [[375, 525], [900, 1260]]);
+  assert.deepEqual(displayed, [[375, 525], [750, 1050]]);
+  assert.deepEqual(cached, [[900, 1260, 300, 420]]);
+  assert.equal(wrap.dataset.rendered, 'page');
 });
 
 test('page preview preserves direct-copy and two-pass smoothing behavior', () => {
@@ -375,6 +423,12 @@ test('thumbnail coordinator preserves queue delays, margins, cancellation, cache
   coordinator.invalidateSource(2);
   assert.equal(coordinator.cacheBytes, 0);
 
+  const wrap = { querySelector: () => ({}) };
+  coordinator.cachePut(3, 'drawing', {size: 5}, 168, 119, true);
+  coordinator.paintPreview(wrap, {key: 'drawing'});
+  assert.equal(wrap._pvToken, undefined);
+  coordinator.invalidateSource(3);
+
   observerCallback([{ target: near, isIntersecting: true }]);
   assert.equal(near._thumbNear, true);
   assert.equal(coordinator.has(near), true);
@@ -514,7 +568,7 @@ test('page renderer keeps blank sizing, generation ownership, and render side ef
   assert.deepEqual(calls.map(call => call[0]), ['cancel', 'preview', 'marks', 'links', 'search']);
 });
 
-test('thumbnail renderer keeps cache-only fallback and one shared render canvas', async () => {
+test('thumbnail renderer keeps cache-only fallback and tracks render tasks', async () => {
   const page = { src: 4, idx: 1, rot: 0, texts: [] };
   const image = { style: {}, dataset: {} };
   const element = { dataset: { k: '0' }, querySelector: () => image };
@@ -702,6 +756,54 @@ test('only the precise page contributes to the thumbnail cache and an edit disca
   assert.equal(writes.length, 1);
 });
 
+test('sidebar reuses clean pixels after edits and never reuses another source or crop', async () => {
+  const page = { src: 7, crop: '', ink: '' };
+  const tile = { dataset: { k: '0' }, querySelector: () => ({}) };
+  const key = p => p.src + ':' + p.crop;
+  const seen = [], flags = [];
+  let paints = 0;
+  const renderer = createThumbnailRenderer({
+    getPageAt: () => page, baseKey: key, makeKey: p => key(p) + p.ink,
+    maxPixelWidth: 10, maxBasePixels: 100, cacheGet() {},
+    cachePut(...args) { flags.push(args[5]); },
+    paintDrawing(p, canvas) {
+      if (p.src !== 7) return false;
+      paints++; canvas.width = canvas.height = 10; canvas.value = key(p);
+      return true;
+    },
+    createCanvas: () => ({
+      getContext() { return { drawImage: source => { this.value = source.value; } }; },
+      toBlob(callback) { callback(this.value); },
+    }),
+    getViewport: async () => ({ width: 100, height: 100 }),
+    isScrolling: () => false, cancelCleanup() {}, scheduleCleanup() {},
+    async paintPage(p, canvas) { paints++; canvas.width = canvas.height = 10; canvas.value = key(p); },
+    drawObjects(p, canvas) { canvas.value += p.ink; },
+    setImage(el, k, value) { el.dataset.rendered = k; seen.push(value); },
+    warn: (_, error) => assert.fail(error),
+  });
+  assert.equal(await renderer.renderThumbnail(tile), true);
+  for (const ink of ['a', 'b', '']) {
+    page.ink = ink;
+    assert.equal(await renderer.renderThumbnail(tile, true), true);
+  }
+  assert.equal(paints, 1);
+  assert.deepEqual(seen, ['7:', '7:a', '7:b', '7:']);
+  assert.deepEqual(flags, [true,true,true,true]);
+  page.src++;
+  assert.equal(await renderer.renderThumbnail(tile, true), false);
+  assert.equal(await renderer.renderThumbnail(tile), true);
+  assert.equal(flags.at(-1), false);
+  page.src--;
+  assert.equal(await renderer.renderThumbnail(tile, true), false);
+  page.src++; page.crop = 'crop';
+  assert.equal(await renderer.renderThumbnail(tile, true), false);
+  assert.equal(await renderer.renderThumbnail(tile), true);
+  renderer.invalidateSource(page.src);
+  page.ink = 'c';
+  assert.equal(await renderer.renderThumbnail(tile, true), false);
+});
+
 test('an opened page shares the precise raster being prepared for its thumbnail', async () => {
   let finish, paints = 0, cached;
   const page = { src: 3, idx: 2, rot: 0, _w1: 600, _h1: 400 };
@@ -715,8 +817,11 @@ test('an opened page shares the precise raster being prepared for its thumbnail'
     cacheHas: () => !!cached, cacheGet: () => cached, cacheCanvas: (src, key, c, cssW, cssH) => {
       cached = { blob: {width: c.width, height: c.height}, cssW, cssH };
     }, createBitmap: async b => ({ ...b, close() {} }), paintThumbPreview() {},
-    paintPage: async () => { paints++; await new Promise(resolve => { finish = resolve; }); },
-    blitPagePreview: (_, c, w, h) => { c.width = w; c.height = h; },
+    paintPage: async (_, c, z, dpr) => {
+      paints++; await new Promise(resolve => { finish = resolve; });
+      c.width = 600 * z * dpr; c.height = 400 * z * dpr;
+    },
+    blitPagePreview: createPagePainter({}).blitPagePreview,
     positionMarks() {}, buildLinkLayer() {}, repositionSearchHits() {},
   });
   const thumb = recordingCanvas();
@@ -727,8 +832,31 @@ test('an opened page shares the precise raster being prepared for its thumbnail'
   finish();
   assert.equal(await prefetch, true); await reading;
   assert.equal(paints, 1);
-  assert.equal(wrap.dataset.rendered, 'sharp'); assert.equal(canvas.width, 600);
+  assert.equal(wrap.dataset.rendered, 'sharp');
+  assert.equal(cached.blob.width, 1350);
+  assert.equal(canvas.width, 1200);
   assert.equal(thumb.width, 168); assert.equal(thumb.height, 112);
+});
+
+test('focusing a queued page renders before the 40 ms batch timer without rendering twice', async () => {
+  const timers = [], rendered = [];
+  const wrap = { isConnected: true, style: {}, getBoundingClientRect: () => ({ top: 0, bottom: 100 }) };
+  const coordinator = createRenderCoordinator({
+    viewer: { getBoundingClientRect: () => ({ top: 0, bottom: 100, height: 100 }) },
+    createObserver: () => ({}), requestFrame: callback => callback(),
+    setTimer: (callback, delay) => timers.push({ callback, delay }),
+    renderPage: async target => rendered.push(target),
+  });
+  coordinator.enqueue(wrap);
+  await Promise.resolve();
+  assert.deepEqual(rendered, []);
+  assert.equal(timers[0].delay, 40);
+  coordinator.focus(wrap);
+  await Promise.resolve();
+  assert.deepEqual(rendered, [wrap]);
+  await new Promise(resolve => setImmediate(resolve));
+  timers[0].callback();
+  assert.deepEqual(rendered, [wrap]);
 });
 
 test('a change of reading page interrupts an offscreen render before the newly visible page', async () => {

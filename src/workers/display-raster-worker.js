@@ -66,6 +66,23 @@ function drawingBounds(limit) {
     return packed.subarray(0, at);
   } finally { heap.wasmExports.free(buf); }
 }
+function renderStrip(ctx, job, top, height) {
+  const bitmap = lib.FPDFBitmap_Create(job.width, height, 0);
+  if (!bitmap) throw new Error('PDFium bitmap allocation failed');
+  try {
+    lib.FPDFBitmap_FillRect(bitmap, 0, 0, job.width, height, 0xffffffff);
+    lib.FPDF_RenderPageBitmap(bitmap, page, job.x, job.y - top, job.fullWidth, job.fullHeight, job.rotation, 0x11);
+    const at = lib.FPDFBitmap_GetBuffer(bitmap), stride = lib.FPDFBitmap_GetStride(bitmap);
+    if (!at || stride !== job.width * 4) throw new Error('Unexpected display bitmap stride');
+    const samples = job.samples || 1;
+    const w = job.width / samples, h = height / samples;
+    const pixels = new Uint8ClampedArray(heap.HEAPU8.buffer, at, stride * height);
+    const raster = samples === 1 ? new ImageData(pixels, w, h) : new ImageData(w, h);
+    if (samples > 1) averageRasterPixels(pixels, raster.data, w, h, samples);
+    ctx.putImageData(raster, 0, (top - (job.band?.from || 0)) / samples);
+  } finally { lib.FPDFBitmap_Destroy(bitmap); }
+}
+
 self.onmessage = async ({ data: job }) => {
   try {
     if (job.type === 'init') {
@@ -115,39 +132,43 @@ self.onmessage = async ({ data: job }) => {
         job.fullHeight = job.height;
         job.x = job.y = job.rotation = 0;
       }
+      const copy = job.copyRaster && (job.readingAhead || lib.FPDFPage_CountObjects(page) >= 100000)
+        ? job.copyRaster : null;
+      if (copy) {
+        job.width = job.fullWidth = copy.width;
+        job.height = job.fullHeight = copy.height;
+      }
       if (openingRaster) {
-        if (job.type === 'paint' && job.index === 0 && job.rotation === 0 && job.x === 0 && job.y === 0 &&
+        if (!job.copyOnly && !job.samples && job.type === 'paint' && job.index === 0 && job.rotation === 0 && job.x === 0 && job.y === 0 &&
+            openingRaster.rows === (copy ? copy.rows : job.height) &&
             job.width === job.fullWidth && job.height === job.fullHeight &&
             openingRaster.width === job.width && openingRaster.height === job.height) {
           const image = openingRaster.transferToImageBitmap();
           clearOpeningRaster();
-          postMessage({ image, heapBytes: heap.HEAPU8.byteLength }, [image]);
+          postMessage({ image, heapBytes: heap.HEAPU8.byteLength, copyRaster: !!copy }, [image]);
           return;
         }
         clearOpeningRaster();
       }
-      let bitmap = 0, canvas;
+      if (job.copyOnly && !copy) {
+        postMessage({ heapBytes: heap.HEAPU8.byteLength });
+        return;
+      }
+      let canvas;
       try {
         if (job.width * job.height > 16000000) throw new Error('Display bitmap exceeds pixel budget');
-        bitmap = lib.FPDFBitmap_Create(job.width, job.height, 0);
-        if (!bitmap) throw new Error('PDFium bitmap allocation failed');
-        lib.FPDFBitmap_FillRect(bitmap, 0, 0, job.width, job.height, 0xffffffff);
-        lib.FPDF_RenderPageBitmap(bitmap, page, job.x, job.y, job.fullWidth, job.fullHeight, job.rotation, 0x11);
-        const at = lib.FPDFBitmap_GetBuffer(bitmap), stride = lib.FPDFBitmap_GetStride(bitmap);
-        if (!at || stride !== job.width * 4) throw new Error('Unexpected display bitmap stride');
         const samples = job.samples || 1;
-        const w = job.width / samples, h = job.height / samples;
-        const pixels = new Uint8ClampedArray(heap.HEAPU8.buffer, at, stride * job.height);
-        const raster = samples === 1 ? new ImageData(pixels, w, h) : new ImageData(w, h);
-        if (samples > 1) averageRasterPixels(pixels, raster.data, w, h, samples);
-        canvas = new OffscreenCanvas(w, h);
-        canvas.getContext('2d', { alpha: false }).putImageData(raster, 0, 0);
+        const { from, to, bottom } = job.band || { from: 0, to: job.height, bottom: job.height };
+        canvas = new OffscreenCanvas(job.width / samples, (to - from) / samples);
+        const ctx = canvas.getContext('2d', { alpha: false });
+        const rows = copy ? copy.rows : job.height;
+        for (let y = Math.floor(from / rows) * rows; y < to; y += rows)
+          renderStrip(ctx, job, y, Math.min(rows, bottom - y));
         const image = job.type === 'preview' ? await createImageBitmap(canvas) : canvas.transferToImageBitmap();
-        if (job.type === 'preview') { openingRaster = canvas; canvas = null; }
-        postMessage({ image, heapBytes: heap.HEAPU8.byteLength }, [image]);
+        if (job.type === 'preview') { openingRaster = canvas; openingRaster.rows = rows; canvas = null; }
+        postMessage({ image, copyRaster: !!copy, heapBytes: heap.HEAPU8.byteLength }, [image]);
       } finally {
         if (canvas) canvas.width = canvas.height = 0;
-        if (bitmap) lib.FPDFBitmap_Destroy(bitmap);
       }
       return;
     }

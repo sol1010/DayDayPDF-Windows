@@ -127,6 +127,61 @@ test('shutdown during document eligibility cancels before any worker can be queu
 });
 
 
+test('a drawing can load while the first page paints and resume on display, navigation or cancellation', async () => {
+  for (const action of ['display', 'navigate', 'cancel']) {
+    const x = setup();
+    let release, task;
+    const opening = new Promise(resolve => { release = resolve; });
+    const result = x.painter.paintPage(x.page(1), x.canvas(), 1, 1, t => { task = t; },
+      { copyScale: 4, copyOnly: () => true, readingAhead: true, opening });
+    await tick();
+    const worker = x.workers[0];
+    assert.deepEqual(worker.messages.map(m => m.type), ['init', 'open', 'size']);
+    if (action === 'cancel') {
+      task.cancel();
+      await assert.rejects(result, { name: 'RenderingCancelledException' });
+      assert.equal(worker.terminated, true);
+    } else {
+      if (action === 'navigate') task.resume();
+      else release();
+      await tick();
+      assert.equal(worker.messages.at(-1).type, 'paint');
+      worker.finish({ copyRaster: true });
+      assert.equal(await result, true);
+    }
+    release();
+    x.painter.shutdown();
+  }
+});
+
+test('dense reading requests use the same dimensions and strip boundary as 300 dpi copies', async () => {
+  const x = setup({ painter: { getRenderSpec: async () => ({
+    width: 841.88976378, height: 595.275590551, viewport: { width: 1452, height: 1027 },
+  }) } });
+  const canvas = x.canvas(), options = { copyScale: 4.1667 };
+  const first = x.painter.paintPage(x.page(), canvas, 1.725, 1, null, options);
+  await tick();
+  const worker = x.workers[0];
+  assert.deepEqual(worker.messages.at(-1).copyRaster, { width: 3508, height: 2480, rows: 2280 });
+  worker.finish({ copyRaster: true, image: { width: 3508, height: 2480, close() {} } });
+  assert.equal(await first, true);
+  assert.deepEqual([canvas.width, canvas.height], [3508,2480]);
+  for (const [model, scale] of [[x.page(), 6], [{...x.page(), crop: [0,0,.5,.5]}, 1]]) {
+    const next = x.painter.paintPage(model, canvas, scale, 1, null, options);
+    await tick(); assert.equal(worker.messages.at(-1).copyRaster, undefined);
+    worker.finish(); await next;
+  }
+  const count = worker.messages.length;
+  await x.painter.paintPage(x.page(), canvas, 1, 1, null, { ...options, copyOnly: () => false });
+  assert.equal(worker.messages.length, count);
+  const regular = x.painter.paintPage(x.page(), canvas, 1, 1, null, { ...options, copyOnly: () => true });
+  await tick();
+  assert.equal(worker.messages.at(-1).copyOnly, true);
+  worker.finish({ image: null }); await regular;
+  assert.equal(canvas.draws, 3);
+  x.painter.shutdown();
+});
+
 function outputSetup() {
   const tiles = [], blits = [], width = 3508, height = 2481, ratio = 300 / 72;
   const x = setup({

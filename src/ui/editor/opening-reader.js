@@ -1,4 +1,4 @@
-export function startOpeningThumbnails(sidebar, pdf, select, firstRaster) {
+export function startOpeningThumbnails(sidebar, pdf, select, firstRaster, paintDrawing) {
   const list = document.createElement('div');
   list.className = 'openingThumbs';
   const records = new Map(), waiting = new Set(), running = new Set();
@@ -23,8 +23,15 @@ export function startOpeningThumbnails(sidebar, pdf, select, firstRaster) {
       const bitmap = record.index === 0 && firstRaster ? await firstRaster : null;
       if (stopped || !record.near) return;
       const context = canvas.getContext('2d');
-      if (bitmap) context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      else {
+      record.drawing = null;
+      if (bitmap) {
+        context.imageSmoothingQuality = 'high';
+        context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      }
+      else if (paintDrawing && await paintDrawing(page, canvas, task => { record.task = task; })) {
+        record.drawing = canvas;
+      } else {
+        if (stopped || !record.near) return;
         record.task = page.render({ canvasContext: context, viewport });
         await record.task.promise;
       }
@@ -71,6 +78,7 @@ export function startOpeningThumbnails(sidebar, pdf, select, firstRaster) {
         waiting.delete(record);
         record.task?.cancel();
         record.blob = null;
+        record.drawing = null;
         record.paper.replaceChildren();
       }
     }
@@ -109,7 +117,7 @@ export function startOpeningThumbnails(sidebar, pdf, select, firstRaster) {
   };
 }
 
-export function startOpeningReader(viewer, pdf, firstRaster, translate, pageFitRect) {
+export function startOpeningReader(viewer, pdf, firstRaster, translate, pageFitRect, blitPagePreview) {
   const root = document.createElement('section');
   root.className = 'firstRead';
   root.tabIndex = 0;
@@ -157,13 +165,12 @@ export function startOpeningReader(viewer, pdf, firstRaster, translate, pageFitR
       const useFirst = pageNumber === 1 && firstRaster && !pdf.isPureXfa && !await pdf.getFieldObjects().catch(() => true);
       const bitmap = useFirst ? await firstRaster : null;
       if (closed || token !== revision) return;
+      const frame = pageFitRect(viewer);
+      const fit = Math.max(.1, Math.min((frame.width - 24) / natural.width, (frame.height - 52) / natural.height));
       if (bitmap) {
-        canvas.width = bitmap.width; canvas.height = bitmap.height;
-        canvas.getContext('2d').drawImage(bitmap, 0, 0);
+        blitPagePreview(bitmap, canvas, natural.width * fit, natural.height * fit, 2 * (devicePixelRatio || 1), 0);
       } else {
-        const frame = pageFitRect(viewer);
-        const fit = Math.min((frame.width - 24) / natural.width, (frame.height - 52) / natural.height);
-        const scale = Math.min(Math.max(.1, fit) * Math.min(2, devicePixelRatio || 1),
+        const scale = Math.min(fit * Math.min(2, devicePixelRatio || 1),
           4096 / Math.max(natural.width, natural.height), Math.sqrt(4000000 / (natural.width * natural.height)));
         const viewport = page.getViewport({scale});
         canvas.width = Math.max(1, Math.ceil(viewport.width)); canvas.height = Math.max(1, Math.ceil(viewport.height));

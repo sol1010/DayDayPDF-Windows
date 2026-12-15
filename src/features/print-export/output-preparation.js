@@ -18,13 +18,23 @@ export async function canvasImageBlob(canvas, type, quality) {
 }
 
 export async function drawCanvasRgb(output, page, canvas, pdfLib,
-  Compression = globalThis.CompressionStream, signal) {
+  Compression = globalThis.CompressionStream, signal, pristine) {
   if (typeof Compression !== 'function') return false;
+  signal?.throwIfAborted();
+  const rgb = pristine?.rgb || await pristine?.encoding || await compressCanvasRgb(canvas, Compression, signal);
+  signal?.throwIfAborted();
+  embedRgb(output, page, canvas, pdfLib, rgb);
+  if (pristine && rgb.byteLength <= 8 * 1024 * 1024) pristine.rgb = rgb;
+  return true;
+}
+
+async function compressCanvasRgb(canvas, Compression, signal, pause) {
   const stream = new Compression('deflate'), writer = stream.writable.getWriter();
   const result = new Response(stream.readable).arrayBuffer();
   result.catch(() => {});
   const context = canvas.getContext('2d'), width = canvas.width, height = canvas.height;
   const stripHeight = Math.max(1, Math.min(128, Math.floor(1048576 / width)));
+  let lastYield = pause && performance.now();
   try {
     for (let y = 0; y < height; y += stripHeight) {
       signal?.throwIfAborted();
@@ -42,25 +52,103 @@ export async function drawCanvasRgb(output, page, canvas, pdfLib,
         }
       }
       await writer.write(rgb);
+      if (pause && performance.now() - lastYield >= 12 && y + rows < height) {
+        await pause();
+        lastYield = performance.now();
+      }
     }
     await writer.close();
     const data = new Uint8Array(await result);
     signal?.throwIfAborted();
-    const image = output.context.stream(data, { Type: 'XObject', Subtype: 'Image',
-      Width: width, Height: height, BitsPerComponent: 8, ColorSpace: 'DeviceRGB', Filter: 'FlateDecode' });
-    const name = page.node.newXObject('Raster', output.context.register(image));
-    page.pushOperators(pdfLib.pushGraphicsState(),
-      pdfLib.concatTransformationMatrix(page.getWidth(), 0, 0, page.getHeight(), 0, 0),
-      pdfLib.drawObject(name), pdfLib.popGraphicsState());
-    return true;
+    return data;
   } catch (error) {
     await writer.abort(error).catch(() => {});
     throw error;
   }
 }
 
+function embedRgb(output, page, canvas, pdfLib, data) {
+  const image = output.context.stream(data, { Type: 'XObject', Subtype: 'Image',
+    Width: canvas.width, Height: canvas.height, BitsPerComponent: 8, ColorSpace: 'DeviceRGB', Filter: 'FlateDecode' });
+  const name = page.node.newXObject('Raster', output.context.register(image));
+  page.pushOperators(pdfLib.pushGraphicsState(),
+    pdfLib.concatTransformationMatrix(page.getWidth(), 0, 0, page.getHeight(), 0, 0),
+    pdfLib.drawObject(name), pdfLib.popGraphicsState());
+}
+
 export function createRasterOutputFeature({ pdfLib, getViewport, paintPage, drawObjects,
   prepareImages = async () => {}, createCanvas, yieldTask = () => new Promise(resolve => setTimeout(resolve, 0)) }) {
+  let recent, expiry, reading;
+  function releaseRecent(sourceId) {
+    if (reading && (sourceId === undefined || reading.src === sourceId)) reading = null;
+    if (!recent || (sourceId !== undefined && recent.src !== sourceId)) return;
+    dropBase();
+  }
+
+  function dropBase() {
+    if (!recent) return;
+    clearTimeout(expiry);
+    clearTimeout(recent.timer);
+    recent.controller?.abort();
+    recent.canvas.width = recent.canvas.height = 0;
+    recent = null;
+  }
+
+  function remember(model, key, canvas, owned) {
+    const base = owned || createCanvas();
+    if (!owned) { base.width = canvas.width; base.height = canvas.height; }
+    const context = base.getContext('2d', { alpha: false });
+    if (!context) return;
+    if (!owned) context.drawImage(canvas, 0, 0);
+    recent = { key, src: model.src, canvas: base, context };
+    expiry = setTimeout(dropBase, 60000);
+    return recent;
+  }
+
+  function available(key) {
+    return recent?.key === key && !recent.context.isContextLost?.();
+  }
+
+  function copyBase(canvas) {
+    canvas.width = recent.canvas.width; canvas.height = recent.canvas.height;
+    canvas.getContext('2d').drawImage(recent.canvas, 0, 0);
+  }
+
+  async function shareReadingRaster(model, key, canvas, paint, current, prepareOnly = false) {
+    if (reading?.key === key) {
+      if (prepareOnly) return;
+      await reading.done.catch(() => {});
+    }
+    if (available(key)) {
+      if (!prepareOnly) copyBase(canvas);
+      return;
+    }
+    if (prepareOnly && reading) return;
+    const ticket = { key, src: model.src };
+    reading = ticket;
+    try {
+      ticket.done = Promise.resolve().then(async () => {
+        const painted = await paint();
+        if (!painted || reading !== ticket || !current()) return;
+        dropBase();
+        const base = remember(model, key, canvas, painted.openingCanvas);
+        if (painted.openingCanvas) ticket.opening = true;
+        if (!base || model.texts?.length || typeof CompressionStream !== 'function') return;
+        base.timer = setTimeout(() => {
+          if (recent !== base || base.rgb || base.context.isContextLost?.()) return;
+          base.controller = new AbortController();
+          base.encoding = compressCanvasRgb(base.canvas, CompressionStream, base.controller.signal, yieldTask)
+            .then(rgb => {
+              if (recent === base && rgb.byteLength <= 8 * 1024 * 1024) base.rgb = rgb;
+              return rgb;
+            }, () => null).finally(() => { base.encoding = null; });
+        }, prepareOnly ? 100 : 1200);
+      });
+      await ticket.done;
+      if (ticket.opening) return { deferCache: true };
+    } finally { if (reading === ticket) reading = null; }
+  }
+
   async function render(pages, options, consume) {
     const { scale, maxEdge = 12000, maxPixels = 6e7, onProgress = () => {},
       intent = 'display', transformCanvas, fitWithin, signal, supersample, withPage } = options;
@@ -78,17 +166,37 @@ export function createRasterOutputFeature({ pdfLib, getViewport, paintPage, draw
         const safeScale = Math.min(targetScale, maxEdge / Math.max(1, viewport.width, viewport.height),
           Math.sqrt(maxPixels / Math.max(1, viewport.width * viewport.height)));
         limited ||= safeScale < targetScale * .99;
+        let pristine;
         const paint = async model => {
           check();
           await prepareImages(model);
-          await paintPage(model, canvas, safeScale, 1, null, { intent, signal, supersample });
+          const key = options.baseKey && pages.length === 1 && model === page && !transformCanvas &&
+            !supersample && intent === 'display' && viewport.width * viewport.height * safeScale ** 2 <= 10000000 &&
+            await options.baseKey(model, safeScale);
+          if (key && !available(key) && reading?.key === key) await reading.done.catch(() => {});
+          check();
+          if (key && available(key)) {
+            copyBase(canvas);
+          } else {
+            if (options.baseKey) releaseRecent();
+            await paintPage(model, canvas, safeScale, 1, null, { intent, signal, supersample });
+            check();
+            if (key) remember(model, key, canvas);
+          }
+          if (key && recent) {
+            clearTimeout(expiry);
+            clearTimeout(recent.timer);
+            expiry = setTimeout(dropBase, 20000);
+            if (!model.texts?.length) pristine = recent;
+            else recent.controller?.abort();
+          }
           check();
           await drawObjects(model, canvas, viewport.width);
         };
         if (withPage) await withPage(page, paint);
         else await paint(page);
         if (transformCanvas) transformCanvas(canvas);
-        check(); await consume(canvas, viewport, index); check();
+        check(); await consume(canvas, viewport, index, pristine); check();
         canvas.width = canvas.height = 0;
         onProgress(index + 1, pages.length);
         await yieldTask();
@@ -100,9 +208,10 @@ export function createRasterOutputFeature({ pdfLib, getViewport, paintPage, draw
     const output = await pdfLib.PDFDocument.create();
     if (options.name) output.setTitle(options.name);
     const { type = 'image/png', quality = 1 } = options;
-    const state = await render(pages, options, async (canvas, viewport) => {
+    const state = await render(pages, options, async (canvas, viewport, index, pristine) => {
       const page = output.addPage([viewport.width, viewport.height]);
-      if (type === 'image/png' && await drawCanvasRgb(output, page, canvas, pdfLib, undefined, options.signal)) return;
+      options.onRaster?.(canvas, index);
+      if (type === 'image/png' && await drawCanvasRgb(output, page, canvas, pdfLib, undefined, options.signal, pristine)) return;
       const bytes = await canvasImageBytes(canvas, type, quality);
       if (type === 'image/png') {
         if (drawOpaquePng(output, page, bytes, pdfLib)) return;
@@ -113,9 +222,10 @@ export function createRasterOutputFeature({ pdfLib, getViewport, paintPage, draw
     options.signal?.throwIfAborted();
     const bytes = await output.save({ useObjectStreams: false });
     options.signal?.throwIfAborted();
-    return { ...state, bytes: new Uint8Array(bytes) };
+    return { ...state, bytes };
   }
-  return Object.freeze({ render, buildPdf });
+  return Object.freeze({ render, buildPdf, releaseRecent, shareReadingRaster,
+    readingCanvas: key => available(key) ? recent.canvas : null });
 }
 
 export function drawOpaquePng(output, page, bytes, pdfLib) {

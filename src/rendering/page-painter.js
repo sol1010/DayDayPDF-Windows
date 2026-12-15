@@ -93,19 +93,17 @@ export const createPagePainter = ({ getSource, createCanvas, getResizedCropGeome
   }
 
   function blitPagePreview(source, target, cssWidth, cssHeight, outputDpr, smoothingMix) {
-    const sourceDpr = source.width / Math.max(1, cssWidth);
-    const directCopy = Math.abs(sourceDpr - outputDpr) < 0.01;
-    const outputWidth = directCopy ? source.width : Math.max(1, Math.round(cssWidth * outputDpr));
-    const outputHeight = directCopy ? source.height : Math.max(1, Math.round(cssHeight * outputDpr));
+    const outputWidth = Math.min(source.width, Math.max(1, Math.round(cssWidth * outputDpr)));
+    const outputHeight = Math.min(source.height, Math.max(1, Math.round(cssHeight * outputDpr)));
     target.width = outputWidth;
     target.height = outputHeight;
     const ctx = target.getContext('2d');
-    if (directCopy) {
+    if (outputWidth === source.width && outputHeight === source.height) {
       ctx.drawImage(source, 0, 0);
       return;
     }
     ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'medium';
+    ctx.imageSmoothingQuality = smoothingMix > 0 ? 'medium' : 'high';
     ctx.drawImage(source, 0, 0, source.width, source.height, 0, 0, outputWidth, outputHeight);
     if (smoothingMix > 0) {
       ctx.globalAlpha = smoothingMix;

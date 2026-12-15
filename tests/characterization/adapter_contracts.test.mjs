@@ -465,6 +465,33 @@ test('browser file adapter retains picker, handle, download, and dropped-file be
   assert.equal(pickerCalls[0][1].multiple, true);
 });
 
+test('image duplicates share an isolated reader, with fallback if startup fails', async () => {
+  let created = 0, destroyed = 0;
+  const library = {
+    version: '6.2.108', GlobalWorkerOptions: {},
+    PDFWorker: { create: () => ({
+      promise: ++created === 1 ? Promise.reject(new Error('worker')) : Promise.resolve(),
+      destroy() { destroyed++; },
+    }) },
+    getDocument: options => ({ promise: Promise.resolve(options) }),
+  };
+  const reader = await createPdfJsReader({
+    version: library.version, baseUri: 'https://editor.example/', protocol: 'https:',
+    importModule: async () => library,
+  });
+  const bytes = new Uint8Array([1]);
+  reader.prepareImageReader();
+  assert.equal((await reader.openImageDocument(bytes)).worker, null);
+  reader.prepareImageReader(); reader.prepareImageReader();
+  const first = await reader.openImageDocument(bytes), second = await reader.openImageDocument(bytes);
+  assert.ok(first.worker);
+  assert.equal(first.worker, second.worker);
+  assert.equal(first.enableScripting, false);
+  assert.equal((await reader.openDocument(bytes).promise).worker, undefined);
+  reader.disposeImageReader(); reader.disposeImageReader();
+  assert.deepEqual([created,destroyed], [2,2]);
+});
+
 test('PDF.js reader preserves local-first fallback, version check, worker, and safe options', async () => {
   const warnings = [];
   const calls = [];

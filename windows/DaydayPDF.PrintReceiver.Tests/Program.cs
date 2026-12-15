@@ -55,6 +55,7 @@ namespace DaydayPDF.PrintReceiver
             if (!string.IsNullOrEmpty(PrintInbox.UserKey)) return ReceiverSupervisor.Run();
 
             if (args is ["--editor-delivery"]) { ConversionChecks.CheckEditorDelivery().GetAwaiter().GetResult(); return 0; }
+            if (args is ["--conversion"]) { ConversionChecks.Run(); return 0; }
 
             if (args is ["--replay-workbook", var xlsx, var spoolFile, var devmode, var destination])
             {

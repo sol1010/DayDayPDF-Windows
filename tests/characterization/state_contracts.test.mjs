@@ -157,6 +157,9 @@ function viewRuntime({ mode = 'scroll', mobile = false, overlay = mobile } = {})
   };
   const context = {
     editorStore: store, viewer, viewMode: mode, createViewportZoom, pageFitRect,
+    rasterOutput: { releases: 0, releaseRecent() { this.releases++; } },
+    stopReadingAhead() {},
+    hasReadingBase: () => false,
     document: { documentElement: { style: { setProperty: (name, value) => styles.set(name, value) } } },
     settings: { set: (name, value) => savedSettings.set(name, value) },
     isMobileLayout: () => mobile,
@@ -189,8 +192,18 @@ function viewRuntime({ mode = 'scroll', mobile = false, overlay = mobile } = {})
     ({ switchDoc, setZoom, doFitPage, doFitWidth, scheduleRefitWidth, setThumbWidth, setThumbnailColumns,
        thumbnailView: () => ({ thumbW, panelW }) });
   `, context);
-  return { api, store, first, second, requests, frames, timers, styles, savedSettings, viewer };
+  return { api, store, first, second, requests, frames, timers, styles, savedSettings, viewer, rasterOutput: context.rasterOutput };
 }
+
+test('switching documents drops the previous high-resolution copy', () => {
+  const { api, first, second, rasterOutput } = viewRuntime();
+  api.switchDoc(first);
+  const count = rasterOutput.releases;
+  api.switchDoc(first);
+  assert.equal(rasterOutput.releases, count);
+  api.switchDoc(second);
+  assert.equal(rasterOutput.releases, count + 1);
+});
 
 test('desktop tabs start with one thumbnail column and retain independent thumbnail sizes, widths, and zoom', () => {
   const { api, store, first, second, styles, savedSettings } = viewRuntime();

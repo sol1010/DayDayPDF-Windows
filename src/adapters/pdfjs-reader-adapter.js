@@ -47,9 +47,29 @@ export async function createPdfJsReader({
     iccUrl: loaded.base + 'iccs/',
     useWasm: true,
   });
+  let imageWorker;
+  function prepareImageReader() {
+    if (imageWorker || !loaded.lib.PDFWorker?.create) return;
+    try {
+      const worker = imageWorker = loaded.lib.PDFWorker.create({});
+      worker.promise.catch(() => {
+        if (imageWorker === worker) disposeImageReader();
+      });
+    } catch { imageWorker = null; }
+  }
+  function disposeImageReader() {
+    imageWorker?.destroy();
+    imageWorker = null;
+  }
+  async function openImageDocument(data) {
+    const worker = imageWorker;
+    if (worker) await worker.promise.catch(() => {});
+    return loaded.lib.getDocument({ data, ...options, worker: imageWorker }).promise;
+  }
   return Object.freeze({
     lib: loaded.lib,
     base: loaded.base,
+    prepareImageReader, openImageDocument, disposeImageReader,
     openDocument(data) { return loaded.lib.getDocument({ data, ...options }); },
   });
 }

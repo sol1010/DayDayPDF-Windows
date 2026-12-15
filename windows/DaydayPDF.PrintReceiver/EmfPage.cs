@@ -148,34 +148,70 @@ internal sealed class EmfPage(VectorPdf pdf, Paper paper, WorkbookPictures? work
     {
         CloseStyle(); Require(pending.Length == 0 && r.Length >= 80 && (clips.Count == 0 || clip.HasValue));
         var (l, t, right, b) = clip ?? (0, 0, paper.PixelsX, paper.PixelsY);
-        int x = I(r, 24), y = I(r, 28), sw = I(r, 40), sh = I(r, 44), off = I(r, 48), cb = I(r, 52), ob = I(r, 56), nb = I(r, 60), dw = I(r, 72), dh = I(r, 76);
-        Require(off >= 80 && cb >= 40 && off <= r.Length - cb && ob >= 0 && nb >= 0 && ob <= r.Length - nb &&
-                I(r, 32) == 0 && I(r, 36) == 0 && I(r, 64) == 0 && I(r, 68) == 0xCC0020 && H(r, off + 12) == 1 && I(r, off + 16) == 0);
+        l = Math.Max(0, l); t = Math.Max(0, t);
+        right = Math.Min(paper.PixelsX, right); b = Math.Min(paper.PixelsY, b);
+        int x = I(r, 24), y = I(r, 28), sx = I(r, 32), sy = I(r, 36), sw = I(r, 40), sh = I(r, 44);
+        int off = I(r, 48), cb = I(r, 52), ob = I(r, 56), nb = I(r, 60), dw = I(r, 72), dh = I(r, 76);
+        Require(off >= 80 && cb >= 40 && off <= r.Length - cb && ob >= 80 && nb > 0 && ob <= r.Length - nb &&
+                (off + cb <= ob || ob + nb <= off) && I(r, off) == 40 && I(r, 64) == 0 && I(r, 68) == 0xCC0020 &&
+                H(r, off + 12) == 1 && I(r, off + 16) == 0);
         int bw = I(r, off + 4), bh = I(r, off + 8), bits = H(r, off + 14);
-        if (bits == 24)
+        Require(bw is > 0 and <= 100000 && bh is >= -100000 and <= 100000 && sw > 0 && sh > 0 &&
+                sx >= 0 && sy >= 0 && sx <= bw - sw && sy <= Math.Abs(bh) - sh &&
+                dw is > 0 and <= 16000000 && dh is > 0 and <= 16000000 &&
+                Math.Abs((long)x) <= 16000000 && Math.Abs((long)y) <= 16000000);
+        int stride;
+        if (bits is 24 or 32)
         {
-            if (sh == 1 && workbook?.Get(cancellation).Count > 0) throw new InvalidDataException("통합문서 이미지를 원본과 대조합니다.");
-            Require(sw == dw && sw == bw && sh == 1 && dh == 1 && bh == 1 && sw > 0 && sw < 100000 && nb >= sw * 3);
-            int a = Math.Max(l, x), z = Math.Min(right, checked(x + sw));
-            if (y >= t && y < b && a < z) Row(a, y, r.Slice(checked(ob + (a - x) * 3), (z - a) * 3));
+            Require(cb == 40 && I(r, off + 32) == 0);
+            if (bits == 24 && sh == 1 && workbook?.Get(cancellation).Count > 0)
+                throw new InvalidDataException("통합문서 이미지를 원본과 대조합니다.");
+            if (bits == 24 && sw == dw && sw == bw && sh == 1 && dh == 1 && Math.Abs(bh) == 1)
+            {
+                Require(nb >= sw * 3);
+                int a = Math.Max(l, x), z = Math.Min(right, x + sw);
+                if (y >= t && y < b && a < z) Row(a, y, r.Slice(ob + (a - x) * 3, (z - a) * 3));
+                return;
+            }
+            stride = (bw * (bits / 8) + 3) & ~3;
+            Require((long)sw * sh <= 16 * 1024 * 1024);
         }
         else
         {
-            Require(bits == 1 && bw >= sw && sw > 0 && bh == sh && sh > 0 && dw > 0 && dh > 0 &&
+            Require(bits == 1 && sx == 0 && sy == 0 && bh == sh &&
                     cb >= 48 && r.Slice(off + 40, 8).SequenceEqual(new byte[] { 0, 0, 0, 0, 255, 255, 255, 0 }));
-            FlushTiles();
-            int stride = checked((bw + 31) / 32 * 4), row = checked((sw + 7) / 8);
-            Require((long)stride * bh <= nb);
-            if (l >= right || t >= b) return;
-            byte[] data = new byte[checked(row * sh)];
-            for (int yy = 0; yy < sh; yy++) r.Slice(ob + (sh - 1 - yy) * stride, row).CopyTo(data.AsSpan(yy * row));
-            Write($"q {l} {t} {right - l} {b - t} re W n\n");
-            Place(pdf.Image(sw, sh, 1, "DeviceGray", data), x, y, dw, dh); Write("Q\n");
+            stride = (bw + 31) / 32 * 4;
         }
+        Require((long)stride * Math.Abs(bh) <= nb);
+        FlushTiles();
+        if (l >= right || t >= b || x >= right || y >= b || x + dw <= l || y + dh <= t) return;
+        int row = bits == 1 ? (sw + 7) / 8 : sw * 3;
+        var data = new byte[checked(row * sh)];
+        for (int yy = 0; yy < sh; yy++)
+        {
+            if ((yy & 63) == 0) cancellation.ThrowIfCancellationRequested();
+            // StretchDIBits measures ySrc from the bottom even for top-down scanlines.
+            int scan = bh > 0 ? sy + sh - 1 - yy : -bh - sy - sh + yy;
+            var pixels = r.Slice(ob + scan * stride, stride);
+            var dest = data.AsSpan(yy * row, row);
+            if (bits == 1) pixels[..row].CopyTo(dest);
+            else
+            {
+                int channels = bits / 8;
+                for (int i = sx * channels, j = 0; j < row; i += channels, j += 3)
+                {
+                    dest[j] = pixels[i + 2]; dest[j + 1] = pixels[i + 1]; dest[j + 2] = pixels[i];
+                }
+            }
+        }
+        Write($"q {l} {t} {right - l} {b - t} re W n\n");
+        int image = bits == 1 ? pdf.Image(sw, sh, 1, "DeviceGray", data) : pdf.Image(sw, sh, 8, "DeviceRGB", data);
+        Place(image, x, y, dw, dh); Write("Q\n");
     }
 
     private void Escape(ReadOnlySpan<byte> r)
     {
+        Require(r.Length >= 16);
         int kind = I(r, 8), n = I(r, 12); Require(n >= 0 && n <= r.Length - 16);
         switch (kind)
         {

@@ -1,16 +1,14 @@
 export function readingQuality(width, height, zoom, devicePixelRatio) {
   const deviceRatio = Math.min(devicePixelRatio || 1, 3);
-  const readingRatio = 1.725 / Math.max(.45, zoom);
-  let renderDpr = Math.max(deviceRatio, 1, readingRatio);
+  const readingRatio = 2.25 / Math.max(.45, zoom);
+  let renderDpr = Math.max(deviceRatio, 2, readingRatio);
   const estimatedArea = width * height * zoom * zoom;
   renderDpr = Math.min(renderDpr, Math.sqrt(4000000 / Math.max(1, estimatedArea)));
   const estimatedMax = Math.max(width, height) * zoom;
   if (estimatedMax * renderDpr > 16000)
     renderDpr = Math.max(.05, 16000 / estimatedMax);
-  const outputDpr = Math.min(deviceRatio, renderDpr);
-  const smoothingStep = Math.min(1, Math.max(0, (.9 - zoom) / .45));
-  const smoothingMix = smoothingStep * smoothingStep;
-  return { renderDpr, outputDpr, smoothingMix };
+  // A single bilinear screen sample can skip strokes beyond a 2:1 reduction.
+  return { renderDpr, outputDpr: Math.min(renderDpr, 2 * deviceRatio), smoothingMix: 0 };
 }
 
 export function sizePageWrap(wrap, width, height) {
@@ -32,12 +30,12 @@ export const createPageRenderer = ({
   cacheCanvas, paintThumbPreview, createBitmap, createCanvas, paintPage,
   blitPagePreview, positionMarks, buildLinkLayer, repositionSearchHits,
   enqueue, getDevicePixelRatio, reportError, onSlowPageVisible = () => {},
-  getViewport, paintRegion, getViewerRect, createTiledRenderer, usePagePainter = false, canReuseOverview,
+  getViewport, paintRegion, getViewerRect, createTiledRenderer, usePagePainter = false, canReuseOverview, getReadingCanvas,
 }) => {
   const tiled = getViewerRect && createTiledRenderer({ getPageAt, getZoom, getSource,
     getViewport, getViewerRect, createCanvas, paintPage, paintRegion, getDevicePixelRatio,
     positionMarks, buildLinkLayer, repositionSearchHits, enqueue, reportError,
-    cacheGet, cacheCanvas, createBitmap, canReuseOverview, sizeWrap: sizePageWrap });
+    cacheGet, cacheCanvas, createBitmap, canReuseOverview, getReadingCanvas, sizeWrap: sizePageWrap });
   const pendingZooms = new Map();
   function finishZoom(wrap) {
     const targets = wrap ? [wrap] : [...pendingZooms.keys()];
@@ -46,10 +44,10 @@ export const createPageRenderer = ({
       if (target.isConnected) enqueue(target);
     }
   }
-  function prepareZoom(wrap, zoom) {
+  function prepareZoom(wrap, zoom, cached = false) {
     tiled?.prepareZoom(wrap, zoom);
     clearTimeout(pendingZooms.get(wrap));
-    pendingZooms.set(wrap, setTimeout(() => finishZoom(wrap), 120));
+    pendingZooms.set(wrap, setTimeout(() => finishZoom(wrap), cached ? 36 : 120));
   }
   function releaseTiles(wrap, preview) {
     clearTimeout(pendingZooms.get(wrap)); pendingZooms.delete(wrap);
@@ -67,14 +65,16 @@ export const createPageRenderer = ({
     const zoom = getZoom(), key = makeKey(page), source = getSource(page.src);
     const width = page._w1 * zoom, height = page._h1 * zoom;
     const quality = readingQuality(page._w1, page._h1, zoom, getDevicePixelRatio());
-    if (!(width > 0 && height > 0) || Math.max(width, height) * quality.outputDpr > 2400 ||
-        width * height * quality.renderDpr ** 2 > 2200000 || page._h1 * scale > 16000 || page.crop || page.resize || page.blank) return false;
+    if (!(width > 0 && height > 0) || Math.max(width, height) * quality.renderDpr > 2400 ||
+        width * height * quality.renderDpr ** 2 > 2800000 || page._h1 * scale > 16000 || page.crop || page.resize || page.blank) return false;
     const bytes = source?.bytes;
     const current = () => getPageAt(index) === page && getSource(page.src)?.bytes === bytes && makeKey(page) === key;
     function copyThumbnail(raster) {
       thumb.width = Math.max(1, Math.round(page._w1 * scale));
       thumb.height = Math.max(1, Math.round(page._h1 * scale));
-      thumb.getContext('2d').drawImage(raster, 0, 0, thumb.width, thumb.height);
+      const ctx = thumb.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(raster, 0, 0, thumb.width, thumb.height);
     }
     const hit = await cacheGet(key);
     if (!current()) return false;
@@ -84,7 +84,7 @@ export const createPageRenderer = ({
       finally { bitmap.close(); }
       return false;
     }
-    const raw = createCanvas(), sharp = createCanvas();
+    const raw = createCanvas();
     const ready = (async () => {
       const started = performance.now();
       await paintPage(page, raw, zoom, quality.renderDpr, hook, { backgroundTask: true });
@@ -93,16 +93,15 @@ export const createPageRenderer = ({
       const viewport = await getViewport(page, zoom * quality.renderDpr);
       if (!current()) return false;
       const cssWidth = viewport.width / quality.renderDpr, cssHeight = viewport.height / quality.renderDpr;
-      blitPagePreview(raw, sharp, cssWidth, cssHeight, quality.outputDpr, quality.smoothingMix);
-      cacheCanvas(page.src, key, sharp, cssWidth, cssHeight);
-      copyThumbnail(sharp);
+      cacheCanvas(page.src, key, raw, cssWidth, cssHeight);
+      copyThumbnail(raw);
       return true;
     })();
     preparing.set(page, { key, ready });
     try { return await ready; }
     finally {
       if (preparing.get(page)?.ready === ready) preparing.delete(page);
-      raw.width = raw.height = sharp.width = sharp.height = 0;
+      raw.width = raw.height = 0;
     }
   }
 
@@ -167,10 +166,9 @@ export const createPageRenderer = ({
           return;
         }
         const canvas = wrap.querySelector('canvas');
-        canvas.width = bitmap.width;
-        canvas.height = bitmap.height;
-        canvas.getContext('2d').drawImage(bitmap, 0, 0);
-        if (bitmap.close) bitmap.close();
+        try {
+          blitPagePreview(bitmap, canvas, cacheHit.cssW, cacheHit.cssH, 2 * (getDevicePixelRatio() || 1), 0);
+        } finally { bitmap.close?.(); }
         sizeWrap(wrap, cacheHit.cssW, cacheHit.cssH);
         pageModel._w1 = cacheHit.cssW / zoom;
         pageModel._h1 = cacheHit.cssH / zoom;
@@ -179,7 +177,7 @@ export const createPageRenderer = ({
         buildLinkLayer(wrap, pageModel);
         repositionSearchHits(wrap);
         commitRaster(wrap);
-        if (slowPages.has(pageModel)) onSlowPageVisible(pageModel);
+        if (slowPages.has(pageModel)) onSlowPageVisible(pageModel, true);
         return;
       } catch {}
     }
@@ -222,7 +220,7 @@ export const createPageRenderer = ({
         sizeWrap(wrap, displayWidth, displayHeight);
         pageModel._w1 = displayWidth / zoom;
         pageModel._h1 = displayHeight / zoom;
-        cacheCanvas(pageModel.src, key, canvas, displayWidth, displayHeight);
+        cacheCanvas(pageModel.src, key, temporary, displayWidth, displayHeight);
         wrap.dataset.rendered = key;
         positionMarks(wrap, pageModel);
         buildLinkLayer(wrap, pageModel);
@@ -257,8 +255,9 @@ export const createPageRenderer = ({
       wrap._task = null;
     }
 
-    if (!usePagePainter && coldStart && renderDpr > outputDpr * 1.2) {
-      const fastViewport = pdfPage.getViewport({ scale: zoom * outputDpr, rotation });
+    const previewDpr = Math.min(getDevicePixelRatio() || 1, outputDpr);
+    if (!usePagePainter && coldStart && renderDpr > previewDpr * 1.2) {
+      const fastViewport = pdfPage.getViewport({ scale: zoom * previewDpr, rotation });
       const fastCanvas = createCanvas();
       fastCanvas.width = fastViewport.width;
       fastCanvas.height = fastViewport.height;
@@ -274,7 +273,7 @@ export const createPageRenderer = ({
         }
         wrap._pvToken = (wrap._pvToken || 0) + 1;
         blitPagePreview(fastCanvas, canvas,
-          fastViewport.width / outputDpr, fastViewport.height / outputDpr, outputDpr, 0);
+          fastViewport.width / previewDpr, fastViewport.height / previewDpr, previewDpr, 0);
       } catch (error) {
         if (wrap._renderGen === generation) {
           delete wrap.dataset.rendered;
@@ -304,7 +303,7 @@ export const createPageRenderer = ({
       wrap._task = task;
     }
     try {
-      await task.promise;
+      const painted = await task.promise;
       if (isStale()) {
         if (wrap._renderGen === generation) delete wrap.dataset.rendered;
         return;
@@ -315,7 +314,17 @@ export const createPageRenderer = ({
       const displayWidth = viewport.width / renderDpr;
       const displayHeight = viewport.height / renderDpr;
       sizeWrap(wrap, displayWidth, displayHeight);
-      cacheCanvas(pageModel.src, key, canvas, displayWidth, displayHeight);
+      if (painted?.deferCache) {
+        setTimeout(() => {
+          if (wrap.isConnected && !isStale() && !wrap._tiles && wrap.dataset.rendered === key &&
+              wrap.querySelector('canvas') === canvas)
+            cacheCanvas(pageModel.src, key, canvas, displayWidth, displayHeight);
+        }, 250);
+      } else {
+        const withinBudget = temporary.width <= Math.round(displayWidth * renderDpr) &&
+          temporary.height <= Math.round(displayHeight * renderDpr);
+        cacheCanvas(pageModel.src, key, withinBudget ? temporary : canvas, displayWidth, displayHeight);
+      }
       wrap.dataset.rendered = key;
       commitRaster(wrap);
       if (usePagePainter && performance.now() - started > 350) {

@@ -35,7 +35,7 @@ export const createRenderCoordinator = ({
         if (activeWrap.isConnected) queue.add(activeWrap);
       }
     }
-    if (!queueBusy) schedule();
+    if (!queueBusy) queueMicrotask(process);
   }
 
   async function process() {
@@ -163,6 +163,7 @@ export const createRenderCoordinator = ({
     process,
     observer,
     has: wrap => queue.has(wrap),
+    isRendering: wrap => !!wrap && activeWrap === wrap,
     remove: wrap => queue.delete(wrap),
     cacheHas: key => blobCache.has(key) || pendingCache.has(key),
     cacheGet,

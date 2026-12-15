@@ -4,7 +4,7 @@ using System.Text;
 
 namespace DaydayPDF.PrintReceiver;
 
-internal sealed class WindowsPdfReplay : IDisposable
+internal sealed class WindowsPdfReplay : IPageReplay
 {
     private const string Driver = "Microsoft Print To PDF";
     private readonly string printer;
@@ -130,7 +130,7 @@ internal sealed class WindowsPdfReplay : IDisposable
         return checked((int)Math.Round(sheet is null ? pixel - targetOffset : pixel * sheet.Scale));
     }
 
-    internal void ReadFonts(Stream input, int length, byte[] mode, CancellationToken stop)
+    public void ReadFonts(Stream input, int length, byte[] mode, CancellationToken stop)
     {
         Span<byte> header = stackalloc byte[8];
         var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(65536);
@@ -170,7 +170,7 @@ internal sealed class WindowsPdfReplay : IDisposable
         finally { System.Buffers.ArrayPool<byte>.Shared.Return(buffer); }
     }
 
-    internal void Page(Stream input, int length, byte[] mode, CancellationToken stop)
+    public void Page(Stream input, int length, byte[] mode, CancellationToken stop)
     {
         using var mixed = EmfPageBuffer.Create(length);
         Stream source = EmfPageBuffer.WithBytes(input, bytes => MixedEmfPage.Rewrite(bytes, mixed, stop)) ? mixed : input;
@@ -211,7 +211,7 @@ internal sealed class WindowsPdfReplay : IDisposable
         finally { DeleteEnhMetaFile(emf); }
     }
 
-    internal void Finish(CancellationToken stop)
+    public void Finish(CancellationToken stop)
     {
         if (!active) throw new InvalidDataException("PDF로 변환할 페이지가 없습니다.");
         images.AppendReferences(dc, stop);

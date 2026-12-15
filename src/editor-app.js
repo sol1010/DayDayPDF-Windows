@@ -76,6 +76,10 @@ import { createWindowsAccessPolicy } from './state/windows-access-policy.js';
 import { createPagePainter } from './rendering/page-painter.js';
 import { averageRasterPixels, createDisplayPainter } from './rendering/display-painter.js';
 import { DISPLAY_RASTER_WORKER_SOURCE } from './workers/display-raster-worker.js?source';
+import { createDrawingThumbnailPainter, readDrawingPage } from './rendering/drawing-rasterizer.js';
+import { DRAWING_IMAGE_WORKER_SOURCE } from './workers/drawing-image-worker.js?source';
+import { DRAWING_BANDS_WORKER_SOURCE } from './workers/drawing-bands-worker.js?source';
+import { startOpeningDrawing } from './rendering/opening-drawing.js';
 import { createOverlayCanvasRenderer } from './rendering/overlay-canvas-renderer.js';
 import { createRenderCoordinator } from './rendering/render-coordinator.js';
 import { createThumbnailCoordinator } from './rendering/thumbnail-coordinator.js';
@@ -83,6 +87,7 @@ import { createPageLifecycle } from './rendering/page-lifecycle.js';
 import { createThumbnailWorkerController } from './rendering/thumbnail-worker-controller.js';
 import { THUMBNAIL_PREPASS_WORKER_SOURCE } from './workers/thumbnail-prepass-worker.js?source';
 import { createPageRenderer, readingQuality } from './rendering/page-renderer.js';
+import { createReadingLookahead, readingWorkerLimit } from './rendering/reading-lookahead.js';
 import { createTiledPageRenderer } from './rendering/tiled-page-renderer.js';
 import { createThumbnailRenderer, organizerPixelWidth } from './rendering/thumbnail-renderer.js';
 import { createPageOrganizerFeature } from './features/page-organizer/page-organizer.js';
@@ -1008,6 +1013,7 @@ function resetTransientEditState() {
 }
 function switchDoc(d) {
   if (d && editorStore.activeDocument === d) { renderTabs(); return; }
+  if (editorStore.activeDocument) { rasterOutput.releaseRecent(); stopReadingAhead(); }
   resetTransientEditState();
   updateCurrentPage();
   rememberPageView();
@@ -1381,6 +1387,11 @@ function sweepSources() {
     try { if (s.loading) s.loading.destroy().catch(() => {}); else s.doc?.destroy?.(); } catch {}
     renderCoordinator.invalidateSource(id);
     thumbnailCoordinator.invalidateSource(id);
+    thumbnailRenderer.invalidateSource(id);
+    rasterOutput.releaseRecent(id);
+    lookahead.clear(id);
+    cancelOpeningDrawing(id);
+    for (const painter of extraPainters) painter.invalidateSource(id);
     displayPainter.invalidateSource(id);
     sources.delete(id); libDocCache.delete(id);
     for (const key of origCache.keys()) {
@@ -1996,20 +2007,25 @@ async function openFiles(files, append) {
           const source = { bytes: new Uint8Array(await f.arrayBuffer()), name: f.name };
           let preview;
           if (!first && (desktopViewMode || source.bytes.length >= 2 * 1024 * 1024) && source.bytes.length <= 128 * 1024 * 1024) {
-            preview = displayPainter.primeSource(id, source, openingRasterSize);
+            preview = primeOpeningDrawing(id, source) || displayPainter.primeSource(id, source, openingRasterSize);
             primedId = id;
           }
           const openedPdf = await openPdfBytesInteractive(source.bytes, f.name);
           const bytes = openedPdf.bytes, pdoc = openedPdf.pdoc;  
           if (desktopViewMode && !editorStore.activeDocument && !openedPdf.openedWithPassword)
-            openingReader = startOpeningReader(viewer, pdoc, preview, uiText, pageFitRect);
+            openingReader = startOpeningReader(viewer, pdoc, preview, uiText, pageFitRect, blitPagePreview);
           if (desktopViewMode && !editorStore.activeDocument && !backgroundPreviewPaused && !sidebar.classList.contains('hidden')) {
             openingSource = pdoc;
             openingThumbs = startOpeningThumbnails(sidebar, pdoc, number => {
-              openingReader ??= startOpeningReader(viewer, pdoc, preview, uiText, pageFitRect);
+              openingReader ??= startOpeningReader(viewer, pdoc, preview, uiText, pageFitRect, blitPagePreview);
               openingReader.show(number);
             }, preview && !pdoc.isPureXfa && !openedPdf.openedWithPassword
-              ? pdoc.getFieldObjects().then(fields => fields ? null : preview, () => null) : null);
+              ? pdoc.getFieldObjects().then(fields => fields ? null : preview, () => null) : null,
+              (page, canvas, hook) => {
+                const size = page.getViewport({ scale: 1 });
+                const height = Math.max(1, Math.round(THUMB_RENDER_MAX * size.height / size.width));
+                return paintDrawingThumbnail(bytes, page, canvas, THUMB_RENDER_MAX, height, hook);
+              });
           }
           let d = await tryOpenProject(f, pdoc);
           if (!d) d = await tryOpenMarked(f, pdoc, bytes);  
@@ -2018,7 +2034,10 @@ async function openFiles(files, append) {
             d = newDoc(f.name.replace(/\.pdf$/i, ''));
             d.fileHandle = f._handle || null;  
             const locked = await detectPdfLocked(pdoc);
-            if ((locked || source.bytes !== bytes) && primedId) displayPainter.invalidateSource(id);
+            if ((locked || source.bytes !== bytes) && primedId) {
+              cancelOpeningDrawing(id);
+              displayPainter.invalidateSource(id);
+            }
             const plainSource = source.bytes === bytes ? source : { bytes, name: f.name };
             Object.assign(plainSource, { doc: pdoc, locked });
             sources.set(id, plainSource);
@@ -2039,7 +2058,12 @@ async function openFiles(files, append) {
           openedAny = true;
           if (!first) first = d;
         } catch (e) { openFailToast(f, e); }
-        finally { if (primedId && !sources.has(primedId)) displayPainter.invalidateSource(primedId); }
+        finally {
+          if (primedId && !sources.has(primedId)) {
+            cancelOpeningDrawing(primedId);
+            displayPainter.invalidateSource(primedId);
+          }
+        }
       }
       if (first) {
         const reading = openingReader?.finish();
@@ -2047,11 +2071,14 @@ async function openFiles(files, append) {
         const target = Math.min(reading?.number || 1, first.pages.length);
         if (target > 1) first.currentPage = target - 1;
         switchDoc(first);
+        if (target === 1 && openingRaster && first.pages[0] === openingPage && extraPainters.length &&
+            openingDrawing?.result !== openingRaster)
+          scheduleNextDrawing(openingPage, openingRaster);
         if (openingThumbs && !first.pages.some(page => sources.get(page.src)?.doc === openingSource)) {
           openingThumbs?.finish();
           openingThumbs = null;
         }
-        openingThumbs?.finish(({ index, size, blob }) => {
+        openingThumbs?.finish(({ index, size, blob, drawing }) => {
           const page = first.pages[index];
           if (editorStore.activeDocument !== first || !page || page.idx !== index ||
               sources.get(page.src)?.doc !== openingSource || page.rot || page.blank || page.resize || page.crop || page.texts?.length) return;
@@ -2059,7 +2086,12 @@ async function openFiles(files, append) {
           if (!tile || tile.dataset.rendered) return;
           page._w1 = size.width; page._h1 = size.height;
           applyThumbGeometry(tile, page);
-          if (blob) setThumbImage(tile, thumbKey(page), blob, size.width, size.height, true);
+          if (blob && drawing) {
+            const key = thumbKey(page);
+            thumbnailRenderer.rememberBase(page, drawing, true);
+            thumbnailCoordinator.cachePut(page.src, key, blob, drawing.width, drawing.height, true);
+            setThumbImage(tile, key, blob, drawing.width, drawing.height);
+          } else if (blob) setThumbImage(tile, thumbKey(page), blob, size.width, size.height, true);
         });
         openingThumbs = null;
         if (target > 1) gotoPage(target, {restore: false});
@@ -2067,9 +2099,12 @@ async function openFiles(files, append) {
           const wrap = document.getElementById('pg' + (target - 1));
           if (wrap && !wrap.dataset.rendered) {
             reading.canvas.className = 'openingPreview openingReadCarry';
+            reading.canvas.dataset.base = makeRenderKey(first.pages[target - 1], 1);
             wrap.querySelector('canvas')?.after(reading.canvas);
           }
-        } else if (openingPage && first.pages[0] === openingPage) showOpeningPreview(openingPage, openingRaster);
+        } else if (openingPage && first.pages[0] === openingPage && (!openingDrawing || openingDrawing.result !== openingRaster)) {
+          showOpeningPreview(openingPage, openingRaster);
+        }
       }
       if (restored) toast('✏️ 이 편집기로 저장한 파일 — 오브젝트를 이어서 편집할 수 있습니다');
       else if (opened > 1) toast(opened + '개 문서를 각각 탭으로 열었습니다');
@@ -2197,6 +2232,12 @@ const renderCoordinator = createRenderCoordinator({
 const enqueueRender = renderCoordinator.enqueue;
 const scheduleRQ = renderCoordinator.schedule;
 const pageObserver = renderCoordinator.observer;
+const drawingObserver = new IntersectionObserver(entries => {
+  for (const entry of entries) if (entry.isIntersecting) {
+    drawingObserver.unobserve(entry.target);
+    if (entry.target.isConnected) enqueueRender(entry.target);
+  }
+}, { root: viewer, rootMargin: '0px' });
 viewer.addEventListener('scroll', () => {
   prioritizeReading();
   viewer.querySelectorAll('.pageWrap').forEach(wrap => { if (wrap._tiles) enqueueRender(wrap); });
@@ -2282,6 +2323,14 @@ function updateCurrentPage() {
   }
 }
 function markCurrentThumb() {
+  const current = editorStore.pages[editorStore.currentPage];
+  if (current && openingDrawing?.id === current.src && current.idx !== 0) cancelOpeningDrawing(current.src);
+  if (current) trimDrawingWindow();
+  if (current && document.getElementById('pg' + editorStore.currentPage)?.dataset.rendered) {
+    if (lookahead.has(makeRenderKey(current, imageCopyScale(current))))
+      prepareImageDuplicate(current, () => current === editorStore.pages[editorStore.currentPage]);
+    scheduleNextDrawing(current);
+  }
   sidebar.querySelectorAll('.thumb').forEach(t => {
     const cur = +t.dataset.k === editorStore.currentPage;
     t.classList.toggle('current', cur);
@@ -2322,7 +2371,7 @@ const pagePainter = createPagePainter({
   getResizedCropGeometry: resizedCropGeometry,
 });
 const { getViewport, paintPage, paintRegion, blitPagePreview } = pagePainter;
-const displayPainter = createDisplayPainter({
+const createReadingPainter = () => createDisplayPainter({
   painter: pagePainter, getSource: sourceId => sources.get(sourceId), pdfiumCdn: pdfiumBase,
   getWasmBinary: () => pdfiumAdapter.getWasmBinary(),
   supported: typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined',
@@ -2334,6 +2383,14 @@ const displayPainter = createDisplayPainter({
     finally { URL.revokeObjectURL(url); }
   },
   warn: (...args) => console.warn(...args),
+});
+const displayPainter = createReadingPainter();
+const readingCapacity = (bytes, pages) => desktopViewMode
+  ? readingWorkerLimit(navigator.hardwareConcurrency, navigator.deviceMemory, bytes, pages) : 1;
+const extraPainters = Array.from({ length: readingCapacity() - 1 }, () => createReadingPainter());
+const lookahead = createReadingLookahead({
+  painters: [...extraPainters, displayPainter],
+  createCanvas: () => document.createElement('canvas'),
 });
 if (new URLSearchParams(location.search).get('opening') === '1') displayPainter.warmup();
 const cropResizeFeature = createCropResizeFeature({
@@ -2422,9 +2479,11 @@ const pageRenderer = createPageRenderer({
   getSource: sourceId => sources.get(sourceId),
   makeKey: renderKey,
   cancelCleanup: cancelPageCleanup,
-  onSlowPageVisible: page => {
+  onSlowPageVisible: (page, cached) => {
     if (page !== editorStore.pages[editorStore.currentPage]) return;
-    prioritizeReading(3500);
+    prioritizeReading(350);
+    if (hasReadingBase(page)) return;
+    if (cached && prepareImageDuplicate(page, () => page === editorStore.pages[editorStore.currentPage])) return;
     displayPainter.prepareReadingPage(page, () => page === editorStore.pages[editorStore.currentPage]);
   },
   cacheHas: key => renderCoordinator.cacheHas(key),
@@ -2433,10 +2492,11 @@ const pageRenderer = createPageRenderer({
     renderCoordinator.cacheCanvas(sourceId, key, canvas, width, height),
   getViewport, paintRegion: displayPainter.paintRegion, getViewerRect: () => viewer.getBoundingClientRect(), createTiledRenderer: createTiledPageRenderer,
   usePagePainter: displayPainter.supported, canReuseOverview: displayPainter.usesNative,
+  getReadingCanvas: readingBase,
   paintThumbPreview,
   createBitmap: blob => createImageBitmap(blob),
   createCanvas: () => document.createElement('canvas'),
-  paintPage: displayPainter.paintPage,
+  paintPage: paintReadingPage,
   blitPagePreview,
   positionMarks: (wrap, pageModel) => repositionMarks(wrap, pageModel),
   buildLinkLayer: (wrap, pageModel) => buildLinkLayer(wrap, pageModel),
@@ -2451,21 +2511,92 @@ const pageRenderer = createPageRenderer({
     }
   },
 });
+const deferredImageRenders = new Set();
 async function renderPageCanvas(wrap) {
-  if (printPreparing || rasterPreparing) return;
+  if (rasterPreparing) { deferredImageRenders.add(wrap); return; }
+  if (printPreparing) return;
   const previous = wrap.dataset.rendered;
+  const index = +wrap.dataset.k, model = editorStore.pages[index];
+  const source = model && sources.get(model.src);
+  if (!previous && index !== editorStore.currentPage && source?.bytes?.length >= 1_000_000 &&
+      !model.crop && !model.resize && !model.rot && !model.blank && !source.locked &&
+      !backgroundPreviewPaused) {
+    const view = viewer.getBoundingClientRect(), rect = wrap.getBoundingClientRect();
+    if (rect.top > view.bottom || rect.bottom < view.top) {
+      const original = await source.doc.getPage(model.idx + 1).catch(() => null);
+      if (!wrap.isConnected || model !== editorStore.pages[+wrap.dataset.k]) return;
+      if (readDrawingPage(source.bytes, model.idx, original?.ref, true)) {
+        drawingObserver.observe(wrap);
+        return;
+      }
+    }
+  }
+  drawingObserver.unobserve(wrap);
   await pageRenderer.renderPage(wrap);
-  if (wrap.dataset.rendered && previous !== wrap.dataset.rendered) prioritizeReading();
+  if (wrap.dataset.rendered && previous !== wrap.dataset.rendered) {
+    prioritizeReading();
+    if (index === editorStore.currentPage && !wrap._tiles) scheduleNextDrawing(model);
+    if (!wrap._tiles && !sidebar.classList.contains('hidden')) scheduleThumbRefresh(+wrap.dataset.k);
+  }
   if (wrap.dataset.rendered) wrap.querySelector('.openingPreview')?.remove();
+}
+
+let openingDrawing = null;
+function cancelOpeningDrawing(id) {
+  if (!openingDrawing || openingDrawing.id !== id) return;
+  openingDrawing.cancel();
+  openingDrawing = null;
+}
+
+function primeOpeningDrawing(id, source) {
+  if (!desktopViewMode || !displayPainter.supported || !(navigator.deviceMemory >= 8) ||
+      !(navigator.hardwareConcurrency >= 6) || document.hidden || backgroundPreviewPaused ||
+      typeof DecompressionStream !== 'function') return null;
+  const raw = readDrawingPage(source.bytes, 0, null, 'opening');
+  if (!raw) return null;
+  const { copyScale } = openingRasterSize(raw.w, raw.h);
+  const task = startOpeningDrawing({
+    raw, scale: copyScale, count: 6,
+    splitter: DRAWING_BANDS_WORKER_SOURCE, renderer: DISPLAY_RASTER_WORKER_SOURCE,
+    wasm: () => pdfiumAdapter.getWasmBinary(), cdn: pdfiumBase,
+  });
+  if (!task) return null;
+  if (openingDrawing) cancelOpeningDrawing(openingDrawing.id);
+  openingDrawing = { ...task, id, bytes: source.bytes };
+  task.result.then(() => setTimeout(() => cancelOpeningDrawing(id), 3000));
+  return task.result;
+}
+
+async function copyOpeningDrawing(page, canvas, scale, current, hook) {
+  const task = openingDrawing;
+  if (!task || task.id !== page.src || page.idx !== 0 || page.rot || task.scale !== scale) return false;
+  const original = await sources.get(page.src).doc.getPage(1);
+  if (original.rotate || original.userUnit !== 1 || original.ref?.num !== task.number || original.ref.gen !== 0) return false;
+  let stop;
+  const cancelled = new Promise(resolve => { stop = resolve; });
+  const wait = { cancel: () => stop(false) };
+  hook?.(wait);
+  try {
+    const result = await Promise.race([task.result, cancelled]);
+    if (result === false || !current()) throw Object.assign(new Error('Opening cancelled'), { name: 'RenderingCancelledException' });
+    if (!result || task !== openingDrawing || task.bytes !== sources.get(page.src)?.bytes) return false;
+    canvas.width = result.width; canvas.height = result.height;
+    canvas.getContext('2d').drawImage(result, 0, 0);
+    openingDrawing = null;
+    return { openingCanvas: result };
+  } finally { hook?.(null, wait); }
 }
 
 function openingRasterSize(width, height) {
   const frame = pageFitRect(viewer);
   const fit = Math.min((frame.width - 24) / width, (frame.height - 52) / height);
   const zoom = Math.min(50, Math.max(.25, fit));
-  const scale = fit > 0 && viewMode !== 'double' ? zoom * Math.min(1.5, window.devicePixelRatio || 1) : 512 / Math.max(width, height);
-  const bounded = Math.min(scale, 1100 / Math.max(width, height));
-  return { width: Math.max(1, Math.round(width * bounded)), height: Math.max(1, Math.round(height * bounded)) };
+  const single = fit > 0 && viewMode !== 'double';
+  const scale = single ? zoom * readingQuality(width, height, zoom, window.devicePixelRatio).renderDpr : 512 / Math.max(width, height);
+  const bounded = Math.min(scale, 3200 / Math.max(width, height));
+  const [value, type] = ($('setDupQ').value || DEFAULT_DUP_Q).split('|');
+  return { width: Math.max(1, Math.round(width * bounded)), height: Math.max(1, Math.round(height * bounded)),
+    copyScale: single && type === 'image/png' ? Number(value) : 0 };
 }
 
 async function showOpeningPreview(page, raster) {
@@ -2482,14 +2613,15 @@ async function showOpeningPreview(page, raster) {
     const canvas = document.createElement('canvas');
     if (bitmap) {
       if (Math.abs(size.width * scale - bitmap.width) > 1 || Math.abs(size.height * scale - bitmap.height) > 1) return;
-      canvas.width = bitmap.width; canvas.height = bitmap.height;
-      canvas.getContext('2d').drawImage(bitmap, 0, 0);
+      const zoom = editorStore.zoom;
+      blitPagePreview(bitmap, canvas, size.width * zoom, size.height * zoom, 2 * (window.devicePixelRatio || 1), 0);
     } else {
       if (raster) return;
       await displayPainter.paintPage(page, canvas, scale, 1, null, { backgroundTask: true });
       if (!current()) return;
     }
     canvas.className = 'openingPreview';
+    canvas.dataset.base = makeRenderKey(page, 1);
     canvas.setAttribute('aria-hidden', 'true');
     wrap.querySelector('canvas').after(canvas);
     const thumb = sidebar.querySelector('.thumb[data-k="0"]');
@@ -2550,6 +2682,7 @@ async function runImageJob(work) {
     event.preventDefault(); event.stopImmediatePropagation(); cancel();
   };
   const onAbort = () => {
+    rasterOutput.releaseRecent();
     button.disabled = true;
     spin(true, '내보내기 취소 중…');
     displayPainter.shutdown();
@@ -2578,8 +2711,18 @@ const parallelPrint = createParallelPrintFeature({
     finally { URL.revokeObjectURL(url); }
   },
 });
+const paintDrawingThumbnail = createDrawingThumbnailPainter(DRAWING_IMAGE_WORKER_SOURCE);
+async function paintDrawingThumbBase(page, canvas, scale, hook) {
+  if (page.blank || page.rot || page.resize || page.crop) return false;
+  const source = sources.get(page.src);
+  if (!(source?.bytes?.length >= 1_000_000) || source.locked || source.doc.isPureXfa) return false;
+  const original = await source.doc.getPage(page.idx + 1);
+  const size = original.getViewport({ scale });
+  return paintDrawingThumbnail(source.bytes, original, canvas, Math.round(size.width), Math.round(size.height), hook);
+}
 const thumbnailRenderer = createThumbnailRenderer({
   getPageAt: index => editorStore.pages[index],
+  baseKey: page => makeRenderKey(page, 1),
   maxPixelWidth: THUMB_RENDER_MAX,
   getPixelWidth(image, page, viewport) {
     if (!document.documentElement.hasAttribute('data-ws-pages')) return THUMB_RENDER_MAX;
@@ -2591,7 +2734,7 @@ const thumbnailRenderer = createThumbnailRenderer({
     if (wrap?.dataset.rendered === renderKey(page) && !wrap._tiles && !wrap.querySelector('.origSprite'))
       return { canvas: wrap.querySelector('canvas'), precise: true };
     const canvas = wrap?.querySelector('.openingPreview');
-    return canvas && { canvas, precise: false };
+    return canvas?.dataset.base === makeRenderKey(page, 1) && { canvas, precise: false };
   },
   makeKey: thumbKey,
   cacheGet: thumbCacheGet,
@@ -2599,6 +2742,7 @@ const thumbnailRenderer = createThumbnailRenderer({
   cancelCleanup: cancelPageCleanup,
   getViewport,
   isScrolling: () => thumbnailCoordinator.scrolling,
+  paintDrawing: paintDrawingThumbBase,
   paintPage: async (page, canvas, scale, dpr, hook) => {
     const index = editorStore.pages.indexOf(page);
     if (!document.documentElement.hasAttribute('data-ws-pages') && index >= 0 && Math.abs(index - editorStore.currentPage) <= 4 &&
@@ -2608,22 +2752,30 @@ const thumbnailRenderer = createThumbnailRenderer({
   },
   trackRender: (task, finished, element, token) =>
     thumbnailCoordinator.trackRender(task, finished, element, token),
-  drawObjects: drawObjsOnCanvas,
+  drawObjects: (page, canvas, width) => {
+    if (!page.texts.some(object => object.type === 'img')) return drawObjsOnCanvas(page, canvas, width);
+    return overlayCanvasRenderer.prepareImages(page).then(() => drawObjsOnCanvas(page, canvas, width));
+  },
   createCanvas: () => document.createElement('canvas'),
-  cachePut: (sourceId, key, blob, width, height) =>
-    thumbnailCoordinator.cachePut(sourceId, key, blob, width, height),
+  cachePut: thumbnailCoordinator.cachePut,
   scheduleCleanup: cleanupPdfPage,
   warn: (...args) => console.warn(...args),
 });
 const renderThumbCanvas = thumbnailRenderer.renderThumbnail;
-function refreshThumb(k) {
+async function refreshThumb(k) {
   const t = sidebar.querySelector(`.thumb[data-k="${k}"]`);
-  if (t && t.dataset.rendered) enqueueThumb(t);
+  if (!t || !t._thumbNear) return;
+  if (backgroundPreviewPaused) { enqueueThumb(t); return; }
+  if (!await renderThumbCanvas(t, true) && t.isConnected && t._thumbNear) {
+    enqueueThumb(t);
+    scheduleTQ(0);
+  }
 }
-const thumbTimers = {};
+const pendingThumbEdits = new Set();
 function scheduleThumbRefresh(k) {
-  if (thumbTimers[k]) return;
-  thumbTimers[k] = setTimeout(() => { delete thumbTimers[k]; refreshThumb(k); }, 150);
+  if (k < 0 || pendingThumbEdits.has(k)) return;
+  pendingThumbEdits.add(k);
+  queueMicrotask(() => { pendingThumbEdits.delete(k); refreshThumb(k); });
 }
 
 const twCanvas = document.createElement('canvas');  
@@ -4221,7 +4373,7 @@ function rebuildAll() {
   if (selText) deselectText();
   const wraps = [...viewer.querySelectorAll('.pageWrap')];
   while (wraps.length > editorStore.pages.length) {
-    const w = wraps.pop(); pageObserver.unobserve(w); w.remove();
+    const w = wraps.pop(); pageObserver.unobserve(w); drawingObserver.unobserve(w); w.remove();
   }
   while (wraps.length < editorStore.pages.length) {
     const wrap = document.createElement('div');
@@ -4320,7 +4472,10 @@ function rebuildAll() {
       im.toggleAttribute('data-measuring', !p._w1 || !p._h1);
       if (t._thumbNear) measureVisibleThumb(t);
     }
-    if (t.dataset.rendered && t._thumbNear) enqueueThumb(t);  
+    if (t._thumbNear) {
+      enqueueThumb(t);
+      if (t.dataset.rendered && t.dataset.rendered !== thumbKey(p)) scheduleThumbRefresh(k);
+    }
   });
   updateStatus();
   markCurrentThumb();
@@ -4552,11 +4707,14 @@ function setZoom(z, initialFit = false) {
   if (editorStore.activeDocument && editorStore.pages.length) editorStore.activeDocument.fitDone = true;
   const estZ = estimatePageSize();
   viewer.querySelectorAll('.pageWrap').forEach(w => {
-    if (!initialFit || w.dataset.pageId || w._tiles || w._task) pageRenderer.prepareZoom(w, editorStore.zoom);
+    const p = editorStore.pages[+w.dataset.k];
+    if (!initialFit || w.dataset.pageId || w._tiles || w._task) {
+      const cached = p && +w.dataset.k === editorStore.currentPage && !w._tiles && hasReadingBase(p);
+      pageRenderer.prepareZoom(w, editorStore.zoom, cached);
+    }
     w._renderGen = (w._renderGen || 0) + 1;
     try { w._task?.cancel(); } catch {}
     delete w.dataset.rendered;
-    const p = editorStore.pages[+w.dataset.k];
     if (!p) return;
     const w1 = p._w1 || estZ.w, h1 = p._h1 || estZ.h;
     sizeWrap(w, w1 * editorStore.zoom, h1 * editorStore.zoom);
@@ -8238,6 +8396,7 @@ $('prOk').onclick = async () => {
   const preparing = uiText('인쇄 준비 중 · Esc로 취소');
   spin(true, preparing);
   printPreparing = true;
+  stopReadingAhead();
   clearTimeout(thumbPrepassT); thumbnailWorkerController.shutdown(); displayPainter.shutdown();
   const abort = new AbortController(); let preparationLease = false;
   let canCancel = true, streamId;
@@ -9353,6 +9512,13 @@ $('imgCrOk').onclick = async () => {
 
 const ctxMenu = $('ctxMenu');
 let pageMenuContext = null;
+ctxMenu.querySelector('[data-cmd="dupImg"]').addEventListener('pointerenter', () => {
+  const context = pageMenuContext;
+  if (!context || editorStore.selectedPages.size !== 1 || activeDocLocked()) return;
+  pdfjsReader.prepareImageReader();
+  prepareImageDuplicate(context.page, () => pageMenuContext === context &&
+    context.document === editorStore.activeDocument && context.page === editorStore.pages[context.k]);
+});
 async function readClipboardMenuKind() {
   if (!await waitForClipboardCopy()) return null;
   if (desktopViewMode) {
@@ -9794,13 +9960,12 @@ $('setGlassEffect').addEventListener('change', () => {
 });
 const DEFAULT_DUP_Q = '4.1667|image/png|1';  
 const LEGACY_DUP_Q = '2|image/jpeg|0.92';
-let savedDupQ = settings.get('dupQ');
-if (!savedDupQ || savedDupQ === LEGACY_DUP_Q) {
-  savedDupQ = DEFAULT_DUP_Q;
-  settings.set('dupQ', savedDupQ);
-}
+const savedDupQ = settings.get('dupQ');
 $('setDupQ').value = savedDupQ;
-if (!$('setDupQ').value) $('setDupQ').value = DEFAULT_DUP_Q;  
+if (!$('setDupQ').value || savedDupQ === LEGACY_DUP_Q) {
+  $('setDupQ').value = DEFAULT_DUP_Q;
+  settings.set('dupQ', DEFAULT_DUP_Q);
+}
 $('setDupQ').addEventListener('change', () =>
   settings.set('dupQ', $('setDupQ').value));
 async function refreshRecoveryInfo() {
@@ -10793,6 +10958,103 @@ window.addEventListener('pointermove', e => {
   }
 });
 
+function imageCopyScale(page) {
+  if (backgroundPreviewPaused || printPreparing || rasterPreparing || !displayPainter.supported ||
+      page.crop || page.resize || page.blank || !(sources.get(page.src)?.bytes?.length >= 2 * 1024 * 1024)) return 0;
+  const [value, mime] = ($('setDupQ').value || DEFAULT_DUP_Q).split('|');
+  return mime === 'image/png' ? Number(value) : 0;
+}
+
+function readingBase(page) {
+  const scale = imageCopyScale(page);
+  return scale > 0 ? rasterOutput.readingCanvas(makeRenderKey(page, scale)) : null;
+}
+
+function hasReadingBase(page) { return !!readingBase(page); }
+
+let nextDrawingTimer, drawingSchedule = 0;
+function stopReadingAhead() {
+  if (openingDrawing && editorStore.activeDocument?.srcIds?.includes(openingDrawing.id))
+    cancelOpeningDrawing(openingDrawing.id);
+  drawingSchedule++;
+  clearTimeout(nextDrawingTimer);
+  lookahead.clear();
+  for (const painter of extraPainters) painter.shutdown();
+}
+function trimDrawingWindow() {
+  const start = editorStore.currentPage;
+  const windowPages = editorStore.pages.slice(start, start + 5);
+  lookahead.trim(page => windowPages.includes(page));
+}
+function scheduleNextDrawing(current, opening = null) {
+  clearTimeout(nextDrawingTimer);
+  const schedule = ++drawingSchedule;
+  const start = editorStore.currentPage, source = sources.get(current.src);
+  trimDrawingWindow();
+  if (!desktopViewMode || !(source?.bytes?.length >= 2 * 1024 * 1024) ||
+      source.bytes.length > 128 * 1024 * 1024 || source.locked ||
+      navigator.deviceMemory < 4 || !imageCopyScale(current)) return;
+  const bytes = source.bytes;
+  const limit = readingCapacity(bytes.length, source.doc.numPages);
+  const end = start + (opening ? limit - 1 : Math.max(3, limit));
+  const active = () => !document.hidden && !backgroundPreviewPaused && !printPreparing && !rasterPreparing &&
+    sources.get(current.src)?.bytes === bytes;
+  const pending = () => schedule === drawingSchedule && active() &&
+    editorStore.currentPage === start && editorStore.pages[start] === current;
+  const prepare = async (from = start + 1) => {
+    for (let index = from; index <= end; index++) {
+      const page = editorStore.pages[index];
+      if (!page || !pending()) return;
+      if (page.src !== current.src || page.rot || !imageCopyScale(page) ||
+          renderCoordinator.cacheHas(renderKey(page))) continue;
+      const original = await source.doc.getPage(page.idx + 1).catch(() => null);
+      if (!pending() || page !== editorStore.pages[index]) return;
+      if (renderCoordinator.isRendering(document.getElementById('pg' + index)) ||
+          original?.rotate || !readDrawingPage(bytes, page.idx, original?.ref, true)) continue;
+      const scale = imageCopyScale(page), key = makeRenderKey(page, scale);
+      if (!scale || hasReadingBase(page)) continue;
+      if (!lookahead.start(page, key, scale, () => active() && page === editorStore.pages[index] &&
+          makeRenderKey(page, scale) === key && editorStore.currentPage <= index, limit, opening)) return;
+      if (opening && index < end) {
+        nextDrawingTimer = setTimeout(() => prepare(index + 1), 500);
+        return;
+      }
+    }
+  };
+  if (opening) nextDrawingTimer = setTimeout(prepare, 600);
+  else if (start === 0 && !hasReadingBase(current)) nextDrawingTimer = setTimeout(prepare, 90);
+  else void prepare();
+}
+
+function prepareImageDuplicate(page, current) {
+  const copyScale = imageCopyScale(page);
+  if (!copyScale || !current()) return false;
+  const canvas = document.createElement('canvas'), key = makeRenderKey(page, copyScale);
+  const bytes = sources.get(page.src).bytes;
+  const valid = () => current() && !backgroundPreviewPaused && sources.get(page.src)?.bytes === bytes &&
+    makeRenderKey(page, copyScale) === key;
+  rasterOutput.shareReadingRaster(page, key, canvas,
+    async () => await lookahead.copy(key, canvas) ||
+      displayPainter.paintPage(page, canvas, 1, 1, null, { copyScale, copyOnly: valid }), valid, true)
+    .catch(() => {}).finally(() => { canvas.width = canvas.height = 0; });
+  return true;
+}
+
+function paintReadingPage(page, canvas, scale, dpr, hook, options) {
+  const copyScale = imageCopyScale(page);
+  const key = makeRenderKey(page, copyScale);
+  if (options || !(copyScale >= scale * dpr) ||
+      (page !== editorStore.pages[editorStore.currentPage] && !lookahead.has(key)))
+    return displayPainter.paintPage(page, canvas, scale, dpr, hook, options);
+  const bytes = sources.get(page.src).bytes;
+  const current = () => page === editorStore.pages[editorStore.currentPage] && !backgroundPreviewPaused &&
+    sources.get(page.src)?.bytes === bytes && makeRenderKey(page, copyScale) === key;
+  return rasterOutput.shareReadingRaster(page, key, canvas,
+    async () => (openingDrawing && await copyOpeningDrawing(page, canvas, copyScale, current, hook)) ||
+      (lookahead.has(key) && await lookahead.copy(key, canvas, hook, current)) ||
+      displayPainter.paintPage(page, canvas, scale, dpr, hook, { copyScale }), current);
+}
+
 async function withImageDuplicatePage(page, paint) {
   const images = page.texts.filter(object => object.type === 'img');
   if (!images.length) return paint(page);
@@ -10805,33 +11067,41 @@ async function withImageDuplicatePage(page, paint) {
   return withRegionSource(bytes, src => paint({ src, idx:0, rot:0, texts:[] }));
 }
 
-async function makeRasterSource(idxs, { openDocument = true, signal } = {}) {
-  if (!signal) return runImageJob(signal => makeRasterSource(idxs, { openDocument, signal }));
+async function makeRasterSource(idxs, { openDocument = true, signal, thumbnails } = {}) {
+  if (!signal) return runImageJob(signal => makeRasterSource(idxs, { openDocument, signal, thumbnails }));
   signal.throwIfAborted();
   const editing = pendingObjectEdits();
   if (editing) await editing;
   if (rasterPreparing || printPreparing) throw new Error('다른 출력 작업이 진행 중입니다');
   rasterPreparing = true;
+  stopReadingAhead();
   clearTimeout(thumbPrepassT); thumbnailWorkerController.shutdown();
   try {
     signal.throwIfAborted();
     const [dupSc, dupMime, dupQ] = ($('setDupQ').value || DEFAULT_DUP_Q).split('|');
     const requestedScale = Math.max(1, +dupSc || 4.1667);
+    if (openDocument) pdfjsReader.prepareImageReader();
     const list = idxs.map(index => clonePage(editorStore.pages[index]));
     const { bytes, limited } = await rasterOutput.buildPdf(list, {
       scale: requestedScale, type: dupMime, quality: +dupQ, signal,
+      baseKey: async (model, scale) => await displayPainter.usesNative(model) && makeRenderKey(model, scale),
+      onRaster: thumbnails && dupMime === 'image/png' ? (canvas, index) => {
+        if (index < 12) thumbnails[index] = thumbnailRenderer.snapshot(canvas);
+      } : null,
       withPage: withImageDuplicatePage,
       onProgress: (done, total) => spin(true, uiText('이미지 형식으로 내보내는 중...') + ' ' + done + ' / ' + total),
     });
     signal.throwIfAborted();
-    const doc = openDocument ? await openPdfDocument(bytes.slice()).promise : null;
+    const doc = openDocument ? await pdfjsReader.openImageDocument(bytes.slice()) : null;
     if (signal.aborted) { await doc?.loadingTask.destroy(); signal.throwIfAborted(); }
     return { bytes, doc, limited,
       qualityLabel: Math.round(requestedScale * 72) + ' DPI ' + (dupMime === 'image/png' ? 'PNG' : 'JPG') };
   } finally {
-    displayPainter.shutdown(); outputOverlayRenderer.clearImageCache(); rasterPreparing = false;
+    outputOverlayRenderer.clearImageCache(); rasterPreparing = false;
     scheduleThumbPrepass();
-    viewer.querySelectorAll('.pageWrap').forEach(wrap => enqueueRender(wrap));
+    if (signal.aborted) viewer.querySelectorAll('.pageWrap').forEach(wrap => deferredImageRenders.add(wrap));
+    for (const wrap of deferredImageRenders) if (wrap.isConnected) enqueueRender(wrap);
+    deferredImageRenders.clear();
   }
 }
 
@@ -10845,7 +11115,8 @@ async function duplicateAsImage(idxs, signal) {
   try {
     const targetDoc = editorStore.activeDocument, targetPages = editorStore.pages;
     const snap = makeSnap();
-    const rs = await makeRasterSource(idxs, { signal });
+    const thumbnails = [];
+    const rs = await makeRasterSource(idxs, { signal, thumbnails });
     if (editorStore.activeDocument !== targetDoc || editorStore.pages !== targetPages) {
       try { await rs.doc.loadingTask.destroy(); } catch {}
       throw new Error('작업 중 문서가 변경되어 결과를 적용하지 않았습니다');
@@ -10855,6 +11126,14 @@ async function duplicateAsImage(idxs, signal) {
     if (!editorStore.activeDocument.srcIds.includes(sourceId)) editorStore.activeDocument.srcIds.push(sourceId);
     const newPages = imageHandlingFeature.rasterPages(sourceId, idxs.length);
     editorStore.pages.splice(Math.max(...idxs) + 1, 0, ...newPages);
+    thumbnails.forEach((ready, index) => {
+      const page = newPages[index], key = thumbKey(page);
+      ready.then(thumb => {
+        if (!thumb || !sources.has(sourceId) || thumbKey(page) !== key) return;
+        thumbnailCoordinator.cachePut(sourceId, key, thumb.blob, thumb.width, thumb.height);
+        scheduleThumbRefresh(editorStore.pages.indexOf(page));
+      });
+    });
     pushSnap(snap);
     rebuildAll();
     toast(rs.limited ? '이미지 형식으로 복제됨 — 대형 페이지는 브라우저 한도에 맞춰 해상도를 조정했습니다' :
@@ -14238,6 +14517,8 @@ function handleDesktopHostCommand(message) {
     backgroundPreviewPaused = paused;
     thumbnailCoordinator.setPaused(paused);
     if (paused) {
+      stopReadingAhead();
+      rasterOutput.releaseRecent();
       clearTimeout(thumbPrepassT);
       pageLifecycle.invalidateSweeps();
       thumbnailWorkerController.shutdown();
@@ -14250,6 +14531,7 @@ function handleDesktopHostCommand(message) {
     for (const id of sources.keys()) {
       renderCoordinator.invalidateSource(id);
       thumbnailCoordinator.invalidateSource(id);
+      thumbnailRenderer.invalidateSource(id);
     }
   } else if (message.cmd === 'save-target') {
     desktopCanSaveInPlace = message.canSaveInPlace === true;
@@ -14791,11 +15073,16 @@ function mountEditorControllers() {
 }
 
 function disposeEditorControllers() {
+  drawingObserver.disconnect();
+  pdfjsReader.disposeImageReader();
   workspaceActions.destroy();
   workspaceInspector.dispose();
   disposeWorkspaceOutline();
   disposeWorkspaceOutput?.();
   workspaceShell.dispose();
+  rasterOutput.releaseRecent();
+  deferredImageRenders.clear();
+  stopReadingAhead();
   displayPainter.shutdown(); thumbnailWorkerController.shutdown();
   cancelPendingViewFit();
   ++documentViewRevision;

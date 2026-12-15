@@ -3,6 +3,7 @@ export function createTiledPageRenderer({
   paintPage, paintRegion, getDevicePixelRatio, positionMarks, buildLinkLayer,
   repositionSearchHits, enqueue, reportError,
   cacheGet = () => null, cacheCanvas = () => {}, createBitmap, canReuseOverview = () => true,
+  getReadingCanvas = () => null,
 }) {
   const TILE = 768, PREVIEW_PIXELS = 1000000, RETAINED_PIXELS = 8000000;
   const contentKey = p => JSON.stringify([p.src, p.idx, p.rot, p.resize, p.crop]);
@@ -135,6 +136,25 @@ export function createTiledPageRenderer({
       releaseTiles(wrap, true); wrap._tileContentKey = key;
     }
     if (width * height * deviceRatio ** 2 <= 4000000 && Math.max(width, height) * deviceRatio <= 4000) return false;
+    const prepared = getReadingCanvas(page);
+    if (prepared && prepared.width >= Math.round(width * deviceRatio) &&
+        prepared.height >= Math.round(height * deviceRatio)) {
+      const preparedKey = 'full:' + key + ':' + zoom + ':' + deviceRatio;
+      if (wrap.dataset.rendered === preparedKey) return true;
+      releaseTiles(wrap);
+      sizeWrap(wrap, width, height);
+      wrap._pvToken = (wrap._pvToken || 0) + 1;
+      const canvas = wrap.querySelector('canvas');
+      if (wrap._tilePreviewKey !== key || canvas.width !== prepared.width || canvas.height !== prepared.height) {
+        canvas.width = prepared.width; canvas.height = prepared.height;
+        canvas.getContext('2d').drawImage(prepared, 0, 0);
+      }
+      wrap._tilePreviewKey = key;
+      wrap.dataset.pageId = page.src + ':' + page.idx;
+      wrap.dataset.rendered = preparedKey;
+      positionMarks(wrap, page); buildLinkLayer(wrap, page); repositionSearchHits(wrap);
+      return true;
+    }
     let ratio = deviceRatio;
     while (true) {
       const pixels = visibleTiles(wrap, width, height, ratio).reduce((sum, tile) => sum + tile.w * tile.h, 0);

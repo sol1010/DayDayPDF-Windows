@@ -182,21 +182,34 @@ internal static class FastPrinter
         finally { DeleteDC(dc); }
     }
     private sealed class LatePageModeException : IOException { }
-    internal static int ConvertSpool(Stream input, Stream output, byte[] mode, Func<byte[], Paper> geometry, uint expected, CancellationToken stop, bool defer = false, WorkbookPictures? workbook = null)
+    internal static int ConvertSpool(Stream input, Stream output, byte[] mode, Func<byte[], Paper> geometry, uint expected,
+        CancellationToken stop, WorkbookPictures? workbook, Dictionary<int, Paper?> rejected)
     {
         var pdf = new VectorPdf(output);
         pdf.Start();
         byte[]? previous = null;
         Paper? paper = null;
+        int page = 0;
         int count = ReadPages(input, mode, expected, (source, length, settings, token) =>
         {
-            if (previous != settings) { paper = geometry(settings); previous = settings; }
-            new EmfPage(pdf, paper!, workbook, token).Render(source, length, token);
-        }, stop, defer);
-        pdf.Finish();
+            page++;
+            var before = pdf.Checkpoint();
+            try
+            {
+                if (previous != settings) { paper = geometry(settings); previous = settings; }
+                new EmfPage(pdf, paper!, workbook, token).Render(source, length, token);
+            }
+            catch (InvalidDataException)
+            {
+                pdf.Rollback(before);
+                rejected.Add(page, previous == settings ? paper : null);
+            }
+        }, stop, defer: true);
+        if (rejected.Count != count) pdf.Finish();
         return count;
     }
-    internal static int ReadPages(Stream input, byte[] mode, uint expected, Action<Stream,int,byte[],CancellationToken> render, CancellationToken stop, bool defer = false, bool ignoreModeChanges = false)
+    internal static int ReadPages(Stream input, byte[] mode, uint expected, Action<Stream,int,byte[],CancellationToken> render,
+        CancellationToken stop, bool defer = false, bool ignoreModeChanges = false, Func<int, bool>? selected = null)
     {
         using var reader = new BinaryReader(input, Encoding.UTF8, true);
         EmfPage.Require(reader.ReadUInt32() == 65536);
@@ -218,7 +231,8 @@ internal static class FastPrinter
                     case 12:
                         EmfPage.Require(pageStart < 0 && n >= 88 && ++pages <= 10000);
                         pageStart = start;
-                        if (defer) pending = EmfPageBuffer.Read(input, n, stop);
+                        if (selected != null && !selected(pages)) SkipPage(input, n, stop);
+                        else if (defer) pending = EmfPageBuffer.Read(input, n, stop);
                         else render(input, n, mode, stop);
                         break;
                     case 3:
@@ -253,14 +267,21 @@ internal static class FastPrinter
         EmfPage.Require(pages > 0 && pageStart < 0 && (expected == 0 || expected == pages));
         return pages;
     }
-    internal static int ConvertWithRetry(bool preparing, Func<bool, int> direct, Func<int> replay)
+    private static void SkipPage(Stream source, int length, CancellationToken stop)
     {
-        // The queue loop retries a failed live read after spooling finishes.
-        if (preparing) return direct(true);
-        try { return direct(false); }
-        catch (Exception e) when (e is LatePageModeException or InvalidDataException) { }
-        try { return direct(true); }
-        catch (InvalidDataException) { return replay(); }
+        var block = System.Buffers.ArrayPool<byte>.Shared.Rent(262144);
+        try
+        {
+            while (length > 0)
+            {
+                stop.ThrowIfCancellationRequested();
+                int n = Math.Min(length, block.Length);
+                source.ReadExactly(block, 0, n);
+                length -= n;
+                ReceiverProgress.Advanced();
+            }
+        }
+        finally { System.Buffers.ArrayPool<byte>.Shared.Return(block); }
     }
 
     private static void Receive(PrinterHandle printer, Job job, string owner, Action<string> open, HashSet<string> delivered, CancellationToken stop)
@@ -286,11 +307,6 @@ internal static class FastPrinter
         string template = PrintInbox.NewPath(job.Title);
         string path = PrintInbox.PendingPath(Path.GetFileNameWithoutExtension(template)[..^49] + "_" + job.Submitted.ToLocalTime().ToString("yyyyMMdd_HHmmss") + "_" + job.Key + ".pdf");
         string staging = PrintStaging.New(path);
-        void RestartConversion()
-        {
-            PrintStaging.Delete(staging);
-            staging = PrintStaging.New(path);
-        }
         if (!delivered.Contains(job.Key) && !File.Exists(path))
         {
             PrintStaging.ClearPrevious(path);
@@ -320,40 +336,20 @@ internal static class FastPrinter
                 {
                     EmfPage.Require(job.Mode.Length >= 166 && job.DataType.StartsWith("NT EMF", StringComparison.Ordinal));
                     var workbook = WorkbookPictures.ForJob(job.Title);
-                    Job RestartComplete()
+                    void CheckComplete(int pages)
                     {
                         stop.ThrowIfCancellationRequested();
-                        if (State(printer, job, owner) is not { Preparing: false } final) throw new WaitForCompleteException();
-                        RestartConversion();
-                        return final;
+                        if (State(printer, job, owner) is not { Preparing: false } final ||
+                            (final.Pages != 0 && final.Pages != pages) || !final.Mode.AsSpan().SequenceEqual(job.Mode))
+                            throw new WaitForCompleteException();
                     }
-                    int Direct(bool defer)
+                    IPageReplay Replay(string file)
                     {
-                        Job snapshot = defer && !job.Preparing ? RestartComplete() : job;
-                        int count = 0;
-                        ReadJob(source =>
-                        {
-                            using var dest = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536);
-                            count = ConvertSpool(source, dest, snapshot.Mode, m => Paper.From(m, DeviceCaps(m)),
-                                snapshot.Preparing ? 0 : snapshot.Pages, stop, defer, workbook);
-                            dest.Flush(true);
-                        });
-                        return count;
-                    }
-                    int Replay()
-                    {
-                        Job snapshot = RestartComplete();
                         ReceiverProgress.At(ReceiverStage.Converting, job.Id);
-                        using var replay = new WindowsPdfReplay(staging, job.Title, workbook);
-                        int count = 0;
-                        ReadJob(source => ReadPages(source, snapshot.Mode, snapshot.Pages, replay.ReadFonts, stop, ignoreModeChanges: true));
-                        ReadJob(source => count = ReadPages(source, snapshot.Mode, snapshot.Pages, replay.Page, stop, true));
-                        replay.Finish(stop);
-                        return count;
+                        return new WindowsPdfReplay(file, job.Title, workbook);
                     }
-                    int converted = ConvertWithRetry(job.Preparing, Direct, Replay);
-                    if (job.Preparing && (State(printer, job, owner) is not { Preparing: false } final ||
-                        (final.Pages != 0 && final.Pages != converted))) throw new WaitForCompleteException();
+                    int converted = PageConversion.Convert(path, staging, ReadJob, job.Mode, job.Preparing ? 0 : job.Pages,
+                        m => Paper.From(m, DeviceCaps(m)), CheckComplete, Replay, stop, workbook);
                     if (converted == 1 && Current(printer, job, owner))
                         ZyxCadPlot.TryRestore(job.Title, job.Submitted, job.Mode, staging, path, stop);
                 }

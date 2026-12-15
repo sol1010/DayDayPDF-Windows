@@ -45,25 +45,27 @@ internal static class ConversionChecks
 
     internal static void ConvertSpoolFile(string spool, string modeFile, string output, uint expected = 1)
     {
-        using var source = File.OpenRead(spool);
+        if (File.Exists(output)) throw new IOException("Output already exists");
+        var target = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(output))!, $"test_{Guid.NewGuid():N}.pdf");
+        string staging = Staging.New(target);
         var mode = File.ReadAllBytes(modeFile);
-        var pdf = new FileStream(output, FileMode.CreateNew);
+        void Read(Action<Stream> action)
+        {
+            using var source = File.OpenRead(spool);
+            action(source);
+        }
+        bool windows = false;
         try
         {
-            using (pdf)
-            {
-                int pages = receiver::DaydayPDF.PrintReceiver.FastPrinter.ConvertSpool(source, pdf, mode,
-                    settings => receiver::DaydayPDF.PrintReceiver.Paper.From(settings, receiver::DaydayPDF.PrintReceiver.FastPrinter.DeviceCaps(settings)), expected, default);
-                if (pages != expected) throw new IOException($"Expected {expected} pages, converted {pages}");
-            }
-            Console.WriteLine("Converted with the fast vector renderer");
+            int pages = receiver::DaydayPDF.PrintReceiver.PageConversion.Convert(target, staging, Read, mode, expected,
+                settings => receiver::DaydayPDF.PrintReceiver.Paper.From(settings, Fast.DeviceCaps(settings)),
+                n => { if (n != expected) throw new IOException($"Expected {expected} pages, converted {n}"); },
+                file => { windows = true; return new receiver::DaydayPDF.PrintReceiver.WindowsPdfReplay(file, "anfyPDF test"); },
+                default);
+            Staging.Publish(staging, output, default);
+            Console.WriteLine($"Converted {pages} pages, Windows replay used: {windows}");
         }
-        catch (InvalidDataException)
-        {
-            File.Delete(output);
-            Replay(spool, modeFile, output);
-            Console.WriteLine("Converted with Windows EMF replay");
-        }
+        finally { Staging.Delete(staging); }
     }
 
     internal static void Replay(string spool, string modeFile, string output, receiver::DaydayPDF.PrintReceiver.WorkbookPictures? workbook = null)
@@ -233,6 +235,7 @@ internal static class ConversionChecks
             catch (InvalidDataException) { }
         }
         Console.WriteLine("PASS nested bitmap intersection, empty clips, restore and malformed input");
+        BitmapConversionChecks.Run(Direct, Clip, restoreClip);
         try { Prepare(Page([.. clipImage[..^1], .. clipImage])); throw new Exception("Unclosed outer clip accepted"); }
         catch (InvalidDataException) { }
         try { Prepare(Page(clipImage[..^1])); throw new Exception("Missing clip restore accepted"); }
@@ -361,34 +364,9 @@ internal static class ConversionChecks
         }
     }
 
-    private static void ConversionRetryChecks()
-    {
-        var steps = new List<string>();
-        int Direct(bool defer)
-        {
-            steps.Add(defer ? "defer" : "direct");
-            throw new InvalidDataException();
-        }
-        int Replay() { steps.Add("replay"); return 2; }
-        try { Fast.ConvertWithRetry(true, Direct, Replay); throw new Exception("Live read did not wait for completion"); }
-        catch (InvalidDataException) { }
-        if (!steps.SequenceEqual(["defer"])) throw new Exception("Partial input replayed");
-        steps.Clear();
-        if (Fast.ConvertWithRetry(false, defer => defer ? 39 : Direct(false), Replay) != 39 ||
-            !steps.SequenceEqual(["direct"])) throw new Exception("Valid final input replayed");
-        steps.Clear();
-        if (Fast.ConvertWithRetry(false, Direct, Replay) != 2 || !steps.SequenceEqual(["direct", "defer", "replay"]))
-            throw new Exception("Unsupported final input did not use a bounded fallback");
-        steps.Clear();
-        try { Fast.ConvertWithRetry(false, _ => throw new OperationCanceledException(), Replay); throw new Exception("Ignored cancellation"); }
-        catch (OperationCanceledException) { }
-        if (steps.Count != 0) throw new Exception("Cancelled job replayed");
-        Console.WriteLine("PASS live, completed and cancelled conversion routing");
-    }
-
     internal static void Run()
     {
-        ConversionRetryChecks();
+        PageConversionChecks.Run();
         CadPlotChecks.Run();
         MixedVectorChecks();
         StagingChecks();

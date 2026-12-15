@@ -429,16 +429,20 @@ test('rotation, coordinate, and crop calculations retain table outputs', () => {
   });
 });
 
-test('render and thumbnail keys retain exact compatibility strings', () => {
+test('thumbnail keys track replaced image pixels even with identical headers and sizes', () => {
   const page = {
     src: 3, idx: 4, rot: 90, resize: [500, 700], blank: undefined,
     crop: [0.1, 0.2, 0.7, 0.6],
     texts: [{ _id: 55, type: 'img', data: 'data:image/png;base64,ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789' }],
   };
   assert.equal(makeRenderKey(page, 1.25), '1.25:3:4:90:500x700::0.1,0.2,0.7,0.6');
-  assert.equal(makeThumbKey(page), '3:4:90:500x700::0.1,0.2,0.7,0.6:' + JSON.stringify([{
-    _id: 0, type: 'img', data: page.texts[0].data.length + ':' + page.texts[0].data.slice(13, 45),
-  }]));
+  const before = makeThumbKey(page);
+  assert.ok(before.startsWith('3:4:90:500x700::0.1,0.2,0.7,0.6:'));
+  assert.equal(before.includes('ABCDEFGHIJKLMNOPQRSTUVWXYZ'), false);
+  page.texts[0]._id++;
+  assert.equal(makeThumbKey(page), before);
+  page.texts[0].data = page.texts[0].data.slice(0, -1) + '0';
+  assert.notEqual(makeThumbKey(page), before);
 });
 
 test('source reachability preserves source checks and caller-owned Set identity', () => {

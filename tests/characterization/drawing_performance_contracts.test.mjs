@@ -291,6 +291,87 @@ test('PNG image-only copies bypass PNG encoding, keep page order and contain no 
   }
 });
 
+test('lossless single page copies reuse only an identical pristine background', async t => {
+  let paints = 0, reads = 0;
+  const model = { src: 2, rot: 0, texts: [] };
+  const options = { scale: 1, baseKey: (p, scale) => [p.src, p.rot, scale].join(':') };
+  const feature = createRasterOutputFeature({
+    pdfLib: PDFLib, getViewport: async () => ({ width: 100, height: 200 }),
+    createCanvas: () => ({
+      getContext() { return {
+        drawImage: other => { this.pixel = other.pixel; },
+        getImageData: () => { reads++; return { data: Uint8ClampedArray.of(...this.pixel, 255) }; },
+      }; },
+    }),
+    async paintPage(p, c, scale) {
+      paints++; c.width = c.height = 1; c.pixel = [p.src, p.rot, scale];
+    },
+    drawObjects(p, c) { if (p.texts.length) c.pixel = p.texts[0]; },
+    yieldTask: async () => {},
+  });
+  t.after(() => feature.releaseRecent());
+  async function copy(expected) {
+    const { bytes } = await feature.buildPdf([model], options);
+    const doc = await PDFDocument.load(bytes);
+    const image = doc.getPage(0).node.Resources().lookup(PDFName.of('XObject')).entries()[0][1];
+    assert.deepEqual([...inflateSync(doc.context.lookup(image).contents)], expected);
+  }
+  await copy([2,0,1]); await copy([2,0,1]);
+  assert.deepEqual([paints, reads], [1,1]);
+  model.texts = [[255,0,0]]; await copy([255,0,0]);
+  model.texts = [[0,255,0]]; await copy([0,255,0]);
+  model.texts = []; await copy([2,0,1]);
+  assert.deepEqual([paints, reads], [1,3]);
+  model.src = 3; await copy([3,0,1]);
+  model.rot = 90; await copy([3,90,1]);
+  options.scale = 2; await copy([3,90,2]);
+  feature.releaseRecent(3); await copy([3,90,2]);
+  assert.equal(paints, 5);
+  options.withPage = (p, paint) => paint({ ...p, src: 9 });
+  await copy([9,90,2]);
+  delete options.withPage;
+  await copy([3,90,2]);
+  assert.equal(paints, 7);
+});
+
+test('a first copy joins the visible dense page and applies only the latest overlays', async t => {
+  const model = { src: 4, texts: [] }, options = { scale: 1, baseKey: () => '4:0' };
+  const canvas = () => ({
+    width: 1, height: 1, getContext() { return {
+      drawImage: other => { this.pixel = other.pixel; },
+      getImageData: () => ({ data: Uint8ClampedArray.of(this.pixel,0,0,255) }),
+    }; },
+  });
+  let paints = 0, finish;
+  const feature = createRasterOutputFeature({
+    createCanvas: canvas, getViewport: async () => ({ width: 1, height: 1 }),
+    paintPage: async (_, output) => { paints++; output.pixel = 80; },
+    drawObjects: (page, output) => { if (page.texts.length) output.pixel = page.texts[0]; },
+    yieldTask: async () => {},
+  });
+  t.after(() => feature.releaseRecent());
+  const copy = async pixel => feature.render([model], options, output => assert.equal(output.pixel, pixel));
+  const input = canvas(); input.pixel = 43;
+  const gate = new Promise(r => { finish = r; });
+  const view = feature.shareReadingRaster(model, '4:0', input, () => gate, () => true);
+  const first = copy(43);
+  await new Promise(resolve => setImmediate(resolve));
+  finish(true); await Promise.all([first, view]);
+  const zoom = canvas();
+  await feature.shareReadingRaster(model, '4:0', zoom, () => assert.fail('duplicate render'), () => true);
+  assert.equal(zoom.pixel, 43);
+  model.texts.push(99); await copy(99);
+  model.texts.length = 0; await copy(43);
+  assert.equal(paints, 0);
+  feature.releaseRecent(4);
+  await feature.shareReadingRaster(model, '4:0', input, async () => true, () => false);
+  await copy(80);
+  feature.releaseRecent();
+  const stale = feature.shareReadingRaster(model, '4:0', input, async () => true, () => true);
+  feature.releaseRecent(4); await stale; await copy(80);
+  assert.equal(paints, 2);
+});
+
 test('cancelled image output never consumes a partial page and releases its canvas', async () => {
   const abort = new AbortController(), canvas = { width: 0, height: 0, getContext: () => ({}) };
   const feature = createRasterOutputFeature({ createCanvas: () => canvas,

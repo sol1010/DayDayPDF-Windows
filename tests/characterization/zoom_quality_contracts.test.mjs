@@ -4,7 +4,7 @@ import { createTiledPageRenderer } from '../../src/rendering/tiled-page-renderer
 import { createPageRenderer, sizePageWrap } from '../../src/rendering/page-renderer.js';
 import { createRenderCoordinator } from '../../src/rendering/render-coordinator.js';
 
-function fixture({ maxCacheBytes = 10000000, dpr = 3 } = {}) {
+function fixture({ maxCacheBytes = 10000000, dpr = 3, getReadingCanvas } = {}) {
   const page = { src: 1, idx: 0, rot: 0 }, children = [];
   let zoom = 2, blocker = null;
   const element = () => ({ style: {}, dataset: {}, width: 0, height: 0, setAttribute() {},
@@ -21,6 +21,7 @@ function fixture({ maxCacheBytes = 10000000, dpr = 3 } = {}) {
   const ratios = [], queued = [], previews = [];
   const coordinator = createRenderCoordinator({ createObserver: () => ({}), now: () => 0, maxCacheBytes });
   const renderer = createTiledPageRenderer({
+    getReadingCanvas,
     getPageAt: () => page, getZoom: () => zoom, getSource: () => ({ doc: { getPage: async () => ({ rotate: 0 }) } }),
     sizeWrap: sizePageWrap, getViewport: async () => ({ width: 1000, height: 1500 }),
     getViewerRect: () => ({ left: 0, top: 0, right: 390, bottom: 844, width: 390, height: 844 }),
@@ -42,6 +43,22 @@ function fixture({ maxCacheBytes = 10000000, dpr = 3 } = {}) {
     render: () => renderer.render(wrap, page, zoom), block(promise) { blocker = promise; },
   };
 }
+
+test('zoom reuses a full precision page only while it covers both device dimensions', async () => {
+  const raster = {width: 2200, height: 3300};
+  const f = fixture({ dpr: 1, getReadingCanvas: () => raster });
+  await f.render();
+  assert.equal(f.base.width, 2200);
+  assert.equal(f.ratios.length, 0);
+  f.zoom(2.2); await f.render();
+  assert.equal(f.base.style.width, '2200px');
+  assert.equal(f.ratios.length, 0);
+  f.zoom(2.4); await f.render();
+  assert.ok(f.ratios.length > 0);
+  f.zoom(2); await f.render();
+  assert.equal(f.wrap._tiles, undefined);
+  assert.equal(f.base.height, 3300);
+});
 
 test('zoom keeps completed pixels until replacement tiles cover the viewport, at phone DPR', async () => {
   const f = fixture(); await f.render();

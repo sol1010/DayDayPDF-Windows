@@ -22,13 +22,13 @@ export const createThumbnailCoordinator = ({
     return entry;
   }
 
-  function cachePut(sourceId, key, blob, width, height) {
+  function cachePut(sourceId, key, blob, width, height, thumbnailOnly = false) {
     const previous = blobCache.get(key);
     // A late sidebar prepass must not overwrite a sharper organizer thumbnail.
     if (previous && previous.w > width) return;
     if (previous) blobBytes -= previous.bytes;
     blobCache.set(key, {
-      sourceId, blob, w: width, h: height, bytes: blob.size, last: now(),
+      sourceId, blob, w: width, h: height, bytes: blob.size, last: now(), thumbnailOnly,
     });
     blobBytes += blob.size;
     if (blobBytes > maxCacheBytes) scheduleTrim();
@@ -203,7 +203,7 @@ export const createThumbnailCoordinator = ({
     if (!pageModel || pageModel.blank || pageModel.texts?.length) return;
     const key = thumbKey(pageModel), hit = blobCache.get(key);
     const canvas = wrap.querySelector('canvas');
-    if (!hit || !canvas) return;
+    if (!hit || hit.thumbnailOnly || !canvas) return;
     const token = wrap._pvToken = (wrap._pvToken || 0) + 1;
     createBitmap(hit.blob).then(bitmap => {
       try {
