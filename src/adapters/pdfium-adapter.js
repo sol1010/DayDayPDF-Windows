@@ -70,10 +70,16 @@ export function createPdfiumAdapter({
     module.HEAPU8.set(bytes, pointer);
     const documentHandle = library.FPDF_LoadMemDocument(pointer, bytes.length, String(password));
     if (!documentHandle) {
+      const reason = library.FPDF_GetLastError?.();
       module.wasmExports.free(pointer);
-      throw new Error('암호가 올바르지 않습니다');
+      if (reason === 4) throw Object.assign(new Error('암호가 올바르지 않습니다'), { name: 'IncorrectPdfPassword' });
+      throw new Error('PDF의 암호화 형식 또는 파일 내용을 확인할 수 없습니다.');
     }
     try {
+      const allPermissions = 0xf3c;
+      const permissions = library.FPDF_GetDocPermissions(documentHandle);
+      if ((permissions & allPermissions) !== allPermissions)
+        throw Object.assign(new Error('편집 제한 암호(소유자 암호)를 입력하세요'), { name: 'PdfPermissionError' });
       const writer = library.PDFiumExt_OpenFileWriter();
       try {
         const saved = typeof library.FPDF_SaveAsCopy === 'function'

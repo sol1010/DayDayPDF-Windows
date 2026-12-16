@@ -13,7 +13,7 @@ const server = http.createServer((req, res) => {
     res.setHeader('Content-Type', mime[path.extname(file)] || 'application/octet-stream');
     if (relative === 'view.html') {
       const source = fs.readFileSync(file, 'utf8')
-        .replace('let d = await tryOpenProject(f, pdoc);', 'await window.openGate; let d = await tryOpenProject(f, pdoc);')
+        .replace('const locked = openedPdf.locked;', 'await window.openGate; const locked = openedPdf.locked;')
         .replace('const { page, size } = record;', 'if (record.index === 0) await window.firstThumbnailGate; const { page, size } = record;');
       res.end(source);
     } else fs.createReadStream(file).pipe(res);

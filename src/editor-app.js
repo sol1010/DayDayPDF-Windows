@@ -142,6 +142,7 @@ import { createRegionFragmentView } from './rendering/region-fragment-view.js';
 import { createViewportZoom } from './ui/editor/viewport-zoom.js';
 import { createViewportScrollSpace, pageFitRect } from './ui/editor/viewport-scroll-space.js';
 import { createDialogHost } from './ui/editor/dialog-host.js';
+import { askPdfPassword } from './ui/editor/pdf-password-dialog.js';
 import { bindMobileToolbarGesture } from './ui/editor/mobile-toolbar-gesture.js';
 import { readPcFonts, pcWritingFonts, sfntFace, embeddingFlags, pcFontWorkerSource, retainPcFontMetadata } from './adapters/pc-fonts.js';
 import { createFontPicker } from './ui/editor/font-picker.js';
@@ -590,7 +591,8 @@ const fontPickerController = createFontPicker({
 });
 let desktopCanSaveInPlace = false;
 function syncSaveButtons() {
-  $('btnSave').hidden = desktopViewMode && !!editorStore.activeDocument && !desktopCanSaveInPlace;
+  $('btnSave').hidden = desktopViewMode && !!editorStore.activeDocument &&
+    (!desktopCanSaveInPlace || editorStore.activeDocument.openedWithPassword === true);
   $('btnSaveAs').hidden = !desktopViewMode;
 }
 syncSaveButtons();
@@ -1051,6 +1053,7 @@ function switchDoc(d) {
 let closeDocResolve = null, desktopCloseRequest = null;
 function confirmCloseMessage(message, canSaveInPlace = desktopViewMode ? desktopCanSaveInPlace : !!editorStore.fileHandle, fileName = '', folder = '') {
   if (closeDocResolve) return Promise.resolve('cancel');
+  if (desktopViewMode && editorStore.activeDocument?.openedWithPassword) canSaveInPlace = false;
   const pending = new Promise(resolve => { closeDocResolve = resolve; });
   $('closeDocTitle').textContent = fileName || uiText('문서 닫기');
   $('closeDocFolder').textContent = folder || '';
@@ -1922,9 +1925,10 @@ function setDocumentSourceIdentity(documentState, file) {
   documentState.sourcePath = browserVisibleFilePath(file);
 }
 async function loadSource(file, doc) {
-  const { bytes, pdoc } = await openPdfBytesInteractive(new Uint8Array(await file.arrayBuffer()), file.name);
+  const { bytes, pdoc, locked, openedWithPassword } = await openPdfBytesInteractive(new Uint8Array(await file.arrayBuffer()), file.name);
+  if (openedWithPassword) doc.openedWithPassword = true;
   const id = ++srcSeq;
-  sources.set(id, { bytes, doc: pdoc, name: file.name, locked: await detectPdfLocked(pdoc) });
+  sources.set(id, { bytes, doc: pdoc, name: file.name, locked });
   doc.srcIds.push(id);
   return documentModel.createSourcePages(id, pdoc.numPages);
 }
@@ -2027,13 +2031,13 @@ async function openFiles(files, append) {
                 return paintDrawingThumbnail(bytes, page, canvas, THUMB_RENDER_MAX, height, hook);
               });
           }
-          let d = await tryOpenProject(f, pdoc);
-          if (!d) d = await tryOpenMarked(f, pdoc, bytes);  
+          const locked = openedPdf.locked;
+          let d = locked ? null : await tryOpenProject(f, pdoc);
+          if (!locked && !d) d = await tryOpenMarked(f, pdoc, bytes);
           if (d) restored++;
           else {
             d = newDoc(f.name.replace(/\.pdf$/i, ''));
             d.fileHandle = f._handle || null;  
-            const locked = await detectPdfLocked(pdoc);
             if ((locked || source.bytes !== bytes) && primedId) {
               cancelOpeningDrawing(id);
               displayPainter.invalidateSource(id);
@@ -2140,6 +2144,7 @@ function lockNotice() {
 const LOCK_EDIT_BTNS = ['btnSave', 'btnSaveAs', 'btnPdfLock', 'btnAppend', 'btnRotL', 'btnRotR', 'btnBlank',
                         'btnText', 'btnShape', 'btnDraw', 'btnConnectArrow', 'btnOrig', 'btnRegion'];
 function updateLockUi() {
+  syncSaveButtons();
   const locked = !!editorStore.activeDocument && activeDocLocked();
   $('btnPdfUnlock').hidden = !!editorStore.pages.length && !(locked || editorStore.activeDocument?.openedWithPassword);
   $('lockBar').style.display = locked && !editorStore.activeDocument.lockBarHidden ? 'flex' : 'none';
@@ -2154,15 +2159,18 @@ async function pdfiumDecrypt(bytes, password) {
   return pdfiumAdapter.decrypt(bytes, password);
 }
 async function openPdfBytesInteractive(bytes, name) {
+  const loading = openPdfDocument(bytes.slice());
   try {
-    return { bytes, pdoc: await openPdfDocument(bytes.slice()).promise };
+    const pdoc = await loading.promise;
+    return { bytes, pdoc, locked: await detectPdfLocked(pdoc) };
   } catch (e) {
-    if (!(e && (e.name === 'PasswordException' || /password/i.test(e.message || '')))) throw e;
+    if (e?.name !== 'PasswordException') throw e;
+    await loading.destroy().catch(() => {});
   }
+  requestBootReveal(null);
   for (let attempt = 0; ; attempt++) {
-    const pw = prompt(`🔒 "${name}"\n암호가 걸린 PDF입니다. 열람 암호를 입력하세요.` +
-                      (attempt ? '\n\n⚠ 암호가 올바르지 않습니다. 다시 입력하세요.' : ''));
-    if (pw === null || pw === '') {
+    const pw = await askPdfPassword({ name, retry: attempt > 0, translate: uiText });
+    if (pw === null) {
       const err = new Error('암호 입력을 취소했습니다');
       err.canceled = true;
       throw err;
@@ -2170,10 +2178,21 @@ async function openPdfBytesInteractive(bytes, name) {
     let out;
     try { out = await pdfiumDecrypt(bytes, pw); }
     catch (e) {
-      if (/암호가 올바르지/.test(e.message || '')) continue;  
+      if (e.name === 'IncorrectPdfPassword') continue;
+      if (e.name === 'PdfPermissionError') {
+        const task = openPdfDocument(bytes.slice());
+        task.onPassword = update => { task.onPassword = null; update(pw); };
+        try {
+          return { bytes, pdoc: await task.promise, openedWithPassword: true, locked: true };
+        } catch (error) {
+          await task.destroy().catch(() => {});
+          throw error;
+        } finally { task.onPassword = null; }
+      }
       throw e;  
     }
-    return { bytes: out, pdoc: await openPdfDocument(out.slice()).promise, openedWithPassword: true };
+    const pdoc = await openPdfDocument(out.slice()).promise;
+    return { bytes: out, pdoc, openedWithPassword: true, locked: await detectPdfLocked(pdoc) };
   }
 }
 let unlockBusy = false;
@@ -2181,11 +2200,11 @@ async function unlockActiveDoc() {
   if (unlockBusy || !editorStore.activeDocument) return;
   const lockedIds = documentModel.lockedSourceIds(editorStore.pages, sourceId => sources.get(sourceId));
   if (!lockedIds.length) { updateLockUi(); return; }
-  const pw = prompt('편집 제한 암호(소유자 암호)를 입력하세요');
-  if (pw === null || pw === '') return;
   unlockBusy = true;
-  spin(true, '편집 제한 해제 중...');
   try {
+    const pw = await askPdfPassword({ name: editorStore.documentName, owner: true, translate: uiText });
+    if (pw === null) return;
+    spin(true, '편집 제한 해제 중...');
     const swaps = await unlockFeature.prepare(lockedIds, pw);
     const idMap = new Map();
     for (const [oldId, nv] of swaps) {
@@ -2194,6 +2213,7 @@ async function unlockActiveDoc() {
       idMap.set(oldId, nid);
     }
     unlockFeature.remapDocuments(editorStore.documents, idMap);
+    editorStore.activeDocument.openedWithPassword = true;
     sweepSources();  
     rebuildAll();    
     renderTabs();
@@ -8204,6 +8224,7 @@ async function saveDesktop(forceSaveAs = false, { onComplete = null } = {}) {
   }
   if (!editorStore.pages.length || desktopSaveTransfers.size) { onComplete?.(false); return; }
   if (activeDocLocked()) { lockNotice(); onComplete?.(false); return; }
+  if (doc?.openedWithPassword) forceSaveAs = true;
   spin(true, 'PDF 저장 중...');
   try {
     const editing = pendingObjectEdits();
@@ -8211,7 +8232,8 @@ async function saveDesktop(forceSaveAs = false, { onComplete = null } = {}) {
     const bytes = unchangedDesktopBytes(editorStore.activeDocument) ?? await buildPdf(editorStore.pages);
     const requestId = crypto.randomUUID ? crypto.randomUUID() :
       Date.now().toString(36) + Math.random().toString(36).slice(2);
-    const name = (editorStore.documentName || '문서').replace(/\.pdf$/i, '') + '.pdf';
+    const base = (editorStore.documentName || '문서').replace(/\.pdf$/i, '');
+    const name = doc?.openedWithPassword ? `_${base}.pdf` : `${base}.pdf`;
     desktopSaveTransfers.set(requestId, { bytes, name, forceSaveAs, onComplete });
     if (!desktopHost.send({
       type: 'save-put', apiVersion: 4, requestId,
@@ -9004,9 +9026,9 @@ async function addMergeFiles(fileList) {
   try {
     for (const f of files) {
       try {  
-        const { bytes, pdoc } = await openPdfBytesInteractive(new Uint8Array(await f.arrayBuffer()), f.name);
+        const { bytes, pdoc, locked } = await openPdfBytesInteractive(new Uint8Array(await f.arrayBuffer()), f.name);
         mgItems.push({ kind: 'file', name: f.name.replace(/\.pdf$/i, ''), bytes, pdoc,
-                       count: pdoc.numPages, locked: await detectPdfLocked(pdoc) });
+                       count: pdoc.numPages, locked });
       } catch (err) { openFailToast(f, err); }
     }
     renderMgList();
@@ -13953,16 +13975,17 @@ async function doAutosave(options = {}) {
   if (!autosaveEnabled) { autosavePending = false; return true; }
   try {
     editorStore.captureActiveScroll(viewer.scrollTop);
-    if (!editorStore.documents.length) { autosavePending = false; await clearAutosave(); return; }
+    const recoverable = editorStore.documents.filter(doc => !doc.openedWithPassword);
+    if (!recoverable.length) { autosavePending = false; await clearAutosave(); return; }
     const usedSrc = new Set();
-    editorStore.documents.forEach(d => collectSourceRefs(d.pages, usedSrc));  
+    recoverable.forEach(d => collectSourceRefs(d.pages, usedSrc));
     for (const id of usedSrc) {           
       if (savedSrcKeys.has(id)) continue;
       const s = sources.get(id);
       if (s) { await idbPut(autosaveSrcPrefix + id, { id, name: s.name, bytes: s.bytes }); savedSrcKeys.add(id); }
     }
-    const docArr = editorStore.documents.map(toAutosaveDocumentDto);
-    await idbPut(autosaveSessionKey, { t: Date.now(), v: 2, docs: docArr, srcIds: [...usedSrc], active: editorStore.documents.indexOf(editorStore.activeDocument) });
+    const docArr = recoverable.map(toAutosaveDocumentDto);
+    await idbPut(autosaveSessionKey, { t: Date.now(), v: 2, docs: docArr, srcIds: [...usedSrc], active: Math.max(0, recoverable.indexOf(editorStore.activeDocument)) });
     autosavePending = false;
     for (const k of await idbKeys()) {
       if (!String(k).startsWith(autosaveSrcPrefix)) continue;
@@ -14578,11 +14601,12 @@ function handleDesktopHostCommand(message) {
   else if (message.cmd === 'flush') {
     (async () => {
       try { commitPendingNudge(); } catch {}
-      if (!autosaveEnabled && String(message.requestId).startsWith('idle-')) throw new Error('Autosave is disabled');
+      const skipRecovery = !autosaveEnabled || editorStore.documents.some(doc => doc.openedWithPassword);
       if (autosaveEnabled) await doAutosave({ throwOnError: true });
       const active = editorStore.activeDocument;
       desktopHost.send({
         type: 'flush-done', apiVersion: 4, requestId: message.requestId || null,
+        error: skipRecovery && String(message.requestId).startsWith('idle-') ? 'Autosave is disabled' : null,
         dirty: documentHasEdits(active),
         hasHistory: !!(active && (active.undoStack?.length || active.redoStack?.length)),
       });

@@ -834,6 +834,8 @@ const FRAGMENTS = Object.entries({
   '올바르지 않은': 'Invalid',
   '암호가 필요합니다': 'A password is required',
   '암호가 올바르지 않습니다': 'The password is incorrect',
+  '암호로 연 문서는 자동 복구되지 않습니다. 편집 후 다른 이름으로 저장하세요.': 'Auto-recovery is off for password-protected files. Use Save As after editing.',
+  'PDF의 암호화 형식 또는 파일 내용을 확인할 수 없습니다.': 'Unable to read the PDF encryption format or file contents.',
   '메모리가 부족합니다': 'Not enough memory',
   '다시 시도해 주세요': 'Please try again',
   'Ctrl+T · Ctrl+N · F11처럼 브라우저 권한이 더 강한 조합은 사용할 수 없습니다.': 'Ctrl+T, Ctrl+N, F11, and other browser-reserved shortcuts cannot be used.',

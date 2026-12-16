@@ -710,6 +710,7 @@ function createPdfiumLibrary() {
     closed: [],
     PDFiumExt_Init() { this.initialized++; },
     FPDF_LoadMemDocument() { return 77; },
+    FPDF_GetDocPermissions() { return -1; },
     FPDF_CloseDocument(handle) { this.closed.push(handle); },
     PDFiumExt_OpenFileWriter() { return 88; },
     FPDF_SaveAsCopy() { return true; },
@@ -750,6 +751,9 @@ test('PDFium adapter preserves lazy caching, shared wasm, decrypt, cleanup, and 
   assert.equal(operationResult, 'ok');
   assert.equal(library.closed.at(-1), 77);
   assert.deepEqual([...await adapter.decrypt(new Uint8Array([5]), 'pw')], [9, 8]);
+  library.FPDF_GetDocPermissions = () => 4;
+  await assert.rejects(adapter.decrypt(new Uint8Array([5]), 'pw'), { name: 'PdfPermissionError' });
+  assert.equal(library.closed.at(-1), 77);
 
   await assert.rejects(() => adapter.withDocument(new Uint8Array([6]), async () => {
     throw new Error('memory access out of bounds');
@@ -758,6 +762,11 @@ test('PDFium adapter preserves lazy caching, shared wasm, decrypt, cleanup, and 
   await adapter.get();
   assert.equal(importCount, 2);
   assert.equal(fetchCount, 1);
+  library.FPDF_LoadMemDocument = () => 0;
+  library.FPDF_GetLastError = () => 4;
+  await assert.rejects(adapter.decrypt(new Uint8Array([5]), 'pw'), { name: 'IncorrectPdfPassword' });
+  library.FPDF_GetLastError = () => 3;
+  await assert.rejects(adapter.decrypt(new Uint8Array([5]), 'pw'), { name: 'Error' });
 });
 
 test('PDFium worker and editor share one in-flight binary read and retry failed responses', async () => {
