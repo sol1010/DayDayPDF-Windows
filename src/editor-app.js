@@ -19,7 +19,7 @@ import { hexA, hexToRgbComponents, opOf } from './core/color.js';
 import {
   constrainPolylineVertex, cropSelectionRectFromPoints, cropToViewportPoints, normRotation, objRotation, pagePtToFrac, pageFracToPt, pageRectToDispRect, selectionPasteMatrix,
   pdfPointBounds, pdfRectToViewport, regionPdfBounds, resizedCropGeometry, rotateScreenDelta, rotateScreenPoint, unrotFrac,
-  rotatePolylinePoints, tappedCropSelectionRect,
+  polylineClosingCorner, rotatePolylinePoints, tappedCropSelectionRect,
 } from './core/geometry.js';
 import { makeRenderKey, makeThumbKey } from './core/render-keys.js';
 import { parseRange } from './core/range.js';
@@ -28,7 +28,7 @@ import {
   FONT_CATALOG, fontCss, googleFontUrls, inferSupportedFontKey, resolveEditablePdfFont,
 } from './core/font-catalog.js';
 import {
-  clampStrokeWidth, clonePage, remapTransferPageDto, sanitizeTextObject,
+  POLYLINE_POINT_LIMIT, clampStrokeWidth, clonePage, remapTransferPageDto, sanitizeTextObject,
   toAutosaveDocumentDto, toDetachedDocumentDto,
 } from './core/compatibility.js';
 import { createStartupReveal, waitForStartupContentReady } from './core/startup-guard.js';
@@ -3910,6 +3910,18 @@ function addArrowHeadResizeHandles(mark, object, wrap, rect, geometry) {
   });
 }
 
+function trackPolylineShift(update) {
+  const change = event => {
+    if (event.key === 'Shift' && !event.repeat) update(event.shiftKey);
+  };
+  window.addEventListener('keydown', change, true);
+  window.addEventListener('keyup', change, true);
+  return () => {
+    window.removeEventListener('keydown', change, true);
+    window.removeEventListener('keyup', change, true);
+  };
+}
+
 function placePolylineHandles(mark, object, wrap) {
   const rect = wrap.getBoundingClientRect();
   const geometry = polylineGeo(object, rect.width, rect.height);
@@ -3983,29 +3995,34 @@ function placePolylineHandles(mark, object, wrap) {
     handle.style.left = (point[0] * rect.width - geometry.l) + 'px';
     handle.style.top = (point[1] * rect.height - geometry.tp) + 'px';
     handle.dataset.polyVertexIndex = String(index);
-    handle.title = '연결점 이동 · Shift: 수직 맞춤';
+    setUiAttribute(handle, 'title', '연결점 이동 · Shift: 수평·수직 맞춤');
     bindObjectHandle(handle, event => {
       const start = polylineObjectPoints(object);
       const snap = makeSnap();
-      let moved = false;
+      let rawPoint = null;
       mark.classList.add('resizing');
+      const update = shift => {
+        if (!rawPoint) return;
+        object.points[index] = shift
+          ? constrainPolylineVertex(start, index, rawPoint, object.closed, rect.width, rect.height)
+          : rawPoint;
+        redraw();
+      };
+      const stopShift = trackPolylineShift(update);
       const move = next => {
         const dx = (next.clientX - event.clientX) / rect.width;
         const dy = (next.clientY - event.clientY) / rect.height;
-        if (!moved && Math.hypot(dx * rect.width, dy * rect.height) < 2) return;
-        moved = true;
-        object.points = start.map(vertex => [...vertex]);
-        object.points[index] = [
+        if (!rawPoint && Math.hypot(dx * rect.width, dy * rect.height) < 2) return;
+        rawPoint = [
           Math.max(0, Math.min(1, start[index][0] + dx)),
           Math.max(0, Math.min(1, start[index][1] + dy)),
         ];
-        if (next.shiftKey)
-          object.points[index] = constrainPolylineVertex(start, index, object.points[index], object.closed);
-        redraw();
+        update(next.shiftKey);
       };
       const end = () => {
+        stopShift();
         mark.classList.remove('resizing');
-        if (moved) {
+        if (rawPoint) {
           pushSnap(snap);
           scheduleThumbRefresh(pageIndex);
         }
@@ -6356,6 +6373,7 @@ function handleShapeButton(ev) {
 function stopShapeDraft() {
   if (polylineDraft) {
     const draft = polylineDraft;
+    draft.stopShift();
     polylineDraft = null;
     const page = editorStore.pages[draft.k];
     const index = page?.texts?.indexOf(draft.obj) ?? -1;
@@ -6379,7 +6397,7 @@ function startShapeDraft(kind, label) {
   $('btnShape').classList.add('active');
   document.body.classList.add('shapeMode');
   if (kind === 'polyline') {
-    toast('점을 차례로 클릭해 연결선을 만들고 우클릭하여 닫으세요');
+    toast('클릭으로 연결 · Shift로 수평·수직 맞춤 · 우클릭으로 닫기');
     return;
   }
   toast(matchMedia('(max-width: 768px)').matches
@@ -6394,24 +6412,27 @@ function handleShapeMenuClick(e) {
   startShapeDraft(mi.dataset.shape, mi.textContent.trim());
 }
 
-function polylineDraftPoint(wrap, clientX, clientY) {
-  const bounds = wrap.getBoundingClientRect();
-  return [
+function polylineDraftPoint(bounds, clientX, clientY, shift) {
+  const point = [
     Math.max(0, Math.min(1, (clientX - bounds.left) / Math.max(1, bounds.width))),
     Math.max(0, Math.min(1, (clientY - bounds.top) / Math.max(1, bounds.height))),
   ];
+  return shift && polylineDraft
+    ? constrainPolylineVertex(polylineDraft.obj.points, polylineDraft.confirmedCount, point, false, bounds.width, bounds.height)
+    : point;
 }
 
-function updatePolylineDraftPreview(clientX, clientY, target) {
+function updatePolylineDraftPreview(shift) {
   const draft = polylineDraft;
-  if (!draft || !draft.mark?.isConnected || !target?.closest?.('.pageWrap') ||
-      target.closest('.pageWrap') !== draft.wrap) return;
-  draft.obj.points[draft.confirmedCount] = polylineDraftPoint(draft.wrap, clientX, clientY);
+  if (!draft?.cursor || !draft.mark?.isConnected) return;
+  const bounds = draft.wrap.getBoundingClientRect();
+  draft.obj.points[draft.confirmedCount] = polylineDraftPoint(bounds, draft.cursor.x, draft.cursor.y, shift);
   drawShapeEl(draft.mark, draft.obj, draft.wrap.clientWidth, draft.wrap.clientHeight);
 }
 
-function addPolylineDraftPoint(wrap, k, clientX, clientY) {
-  const point = polylineDraftPoint(wrap, clientX, clientY);
+function addPolylineDraftPoint(wrap, k, event) {
+  const bounds = wrap.getBoundingClientRect();
+  const point = polylineDraftPoint(bounds, event.clientX, event.clientY, event.shiftKey);
   if (!polylineDraft) {
     const style = lastShapeStyle;
     const object = {
@@ -6423,7 +6444,8 @@ function addPolylineDraftPoint(wrap, k, clientX, clientY) {
     editorStore.pages[k].texts.push(object);
     positionMarks(wrap, editorStore.pages[k]);
     const mark = [...wrap.querySelectorAll('.obj')].find(element => element._ctx?.obj === object);
-    polylineDraft = { wrap, k, obj: object, mark, snap, confirmedCount: 1 };
+    polylineDraft = { wrap, k, obj: object, mark, snap, confirmedCount: 1,
+      stopShift: trackPolylineShift(updatePolylineDraftPreview) };
     return;
   }
   if (polylineDraft.wrap !== wrap || polylineDraft.k !== k) {
@@ -6432,23 +6454,31 @@ function addPolylineDraftPoint(wrap, k, clientX, clientY) {
   }
   const draft = polylineDraft;
   const previous = draft.obj.points[draft.confirmedCount - 1];
-  const bounds = wrap.getBoundingClientRect();
+  if (draft.confirmedCount >= POLYLINE_POINT_LIMIT) return toast('연결선은 최대 200점까지 가능합니다');
   if (Math.hypot((point[0] - previous[0]) * bounds.width,
     (point[1] - previous[1]) * bounds.height) < 4) return;
+  draft.cursor = null;
   draft.obj.points[draft.confirmedCount] = point;
   draft.confirmedCount += 1;
   draft.obj.points[draft.confirmedCount] = [...point];
   drawShapeEl(draft.mark, draft.obj, wrap.clientWidth, wrap.clientHeight);
 }
 
-function finishPolylineDraft() {
+function finishPolylineDraft(shift) {
   const draft = polylineDraft;
   if (!draft) { stopShapeDraft(); return; }
   if (draft.confirmedCount < 3) {
     toast('닫힌 연결선은 모서리가 3개 이상 필요합니다');
     return;
   }
-  draft.obj.points = draft.obj.points.slice(0, draft.confirmedCount).map(point => [...point]);
+  const points = draft.obj.points.slice(0, draft.confirmedCount);
+  const corner = shift && polylineClosingCorner(points);
+  if (corner) {
+    if (points.length >= POLYLINE_POINT_LIMIT) return toast('연결선은 최대 200점까지 가능합니다');
+    points.push(corner);
+  }
+  draft.stopShift();
+  draft.obj.points = points;
   draft.obj.closed = true;
   polylineDraft = null;
   pushSnap(draft.snap);
@@ -6549,7 +6579,7 @@ viewer.addEventListener('mousedown', ev => {
   if (!wrap || (shapeDraft !== 'polyline' && ev.target.closest('.obj'))) return;
   ev.preventDefault(); ev.stopPropagation();
   if (shapeDraft === 'polyline') {
-    addPolylineDraftPoint(wrap, +wrap.dataset.k, ev.clientX, ev.clientY);
+    addPolylineDraftPoint(wrap, +wrap.dataset.k, ev);
     return;
   }
   const ctx = beginShapeDraw(wrap, +wrap.dataset.k, ev.clientX, ev.clientY);
@@ -6570,7 +6600,7 @@ viewer.addEventListener('pointerdown', ev => {
   if (!wrap || (shapeDraft !== 'polyline' && ev.target.closest('.obj'))) return;
   ev.preventDefault(); ev.stopPropagation();
   if (shapeDraft === 'polyline') {
-    addPolylineDraftPoint(wrap, +wrap.dataset.k, ev.clientX, ev.clientY);
+    addPolylineDraftPoint(wrap, +wrap.dataset.k, ev);
     return;
   }
   const pointerId = ev.pointerId;
@@ -6603,21 +6633,17 @@ viewer.addEventListener('pointerdown', ev => {
   window.addEventListener('pointercancel', cancel);
 }, { capture: true, passive: false });
 
-viewer.addEventListener('mousemove', event => {
-  if (shapeDraft === 'polyline')
-    updatePolylineDraftPreview(event.clientX, event.clientY, event.target);
-}, true);
-
 viewer.addEventListener('pointermove', event => {
-  if (shapeDraft === 'polyline' && event.pointerType === 'touch')
-    updatePolylineDraftPreview(event.clientX, event.clientY, event.target);
+  if (!polylineDraft || event.target.closest?.('.pageWrap') !== polylineDraft.wrap) return;
+  polylineDraft.cursor = { x: event.clientX, y: event.clientY };
+  updatePolylineDraftPreview(event.shiftKey);
 }, { capture: true, passive: true });
 
 viewer.addEventListener('contextmenu', event => {
   if (shapeDraft !== 'polyline') return;
   event.preventDefault();
   event.stopPropagation();
-  finishPolylineDraft();
+  finishPolylineDraft(event.shiftKey);
 }, true);
 
 let objClip = null;
@@ -7423,6 +7449,7 @@ $('objMenu').addEventListener('click', e => {
       editSelectedPolyline(object => {
         if (context?.kind !== 'segment' || !Array.isArray(context.point)) return false;
         const points = polylineObjectPoints(object);
+        if (points.length >= POLYLINE_POINT_LIMIT) { toast('연결선은 최대 200점까지 가능합니다'); return false; }
         points.splice(Math.max(0, Math.min(points.length, context.index + 1)), 0, [...context.point]);
         object.points = points;
       });

@@ -61,6 +61,15 @@ const input = 'dialog.pdfPasswordDialog[open] input[type=password]';
       assert.equal(await page.locator(input).count(), 0);
       if (expected) await page.waitForSelector('#pg0[data-rendered]');
     }
+    async function checkLabels(page, from, to) {
+      const start = await page.locator(from).boundingBox();
+      const end = await page.locator(to).boundingBox();
+      await page.mouse.move(start.x + 3, start.y + start.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(end.x + end.width - 4, end.y + end.height / 2, { steps: 10 });
+      await page.mouse.up();
+      assert.equal(await page.evaluate(() => String(getSelection())), '');
+    }
     async function checkRecovery(page, enabled) {
       await page.evaluate(() => {
         window.messages = [];
@@ -93,6 +102,9 @@ const input = 'dialog.pdfPasswordDialog[open] input[type=password]';
     await cancel.close();
 
     const page = await start(encrypted);
+    await page.waitForSelector(input);
+    await checkLabels(page, '.pdfPasswordDialog h3', '.pdfPasswordDialog [data-filename]');
+    assert.equal(await page.locator(input).evaluate(el => getComputedStyle(el).userSelect), 'text');
     await page.fill(input, 'wrong');
     await page.press(input, 'Enter');
     await page.waitForSelector('dialog [role=alert]:not(:empty)');
@@ -123,6 +135,12 @@ const input = 'dialog.pdfPasswordDialog[open] input[type=password]';
     const ordinary = await start(fixture('text-vector-links.pdf'));
     await checkResult(ordinary, true);
     await checkRecovery(ordinary, true);
+    await ordinary.evaluate(() => host({ cmd: 'confirm-close', requestId: 'close-test',
+      title: 'sample.pdf', folder: 'Test folder', canSaveInPlace: true }));
+    await ordinary.locator('#closeDocOverlay').waitFor({ state: 'visible' });
+    await checkLabels(ordinary, '#closeDocTitle', '#closeDocCancel');
+    await ordinary.locator('#closeDocCancel').click();
+    await ordinary.locator('#closeDocOverlay').waitFor({ state: 'hidden' });
     await ordinary.evaluate(() => host({ cmd: 'save-target', canSaveInPlace: true }));
     assert.equal(await ordinary.evaluate(() => document.getElementById('btnSave').hidden), false);
     assert.deepEqual(errors, []);

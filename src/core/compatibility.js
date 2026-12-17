@@ -1,4 +1,5 @@
 const OBJECT_TYPES = new Set(['text', 'rect', 'ellipse', 'triangle', 'star', 'line', 'arrow', 'polyline', 'ink', 'img']);
+export const POLYLINE_POINT_LIMIT = 200;
 const ARROW_HEAD_SIZE_MIN = 4;
 const ARROW_HEAD_SIZE_MAX = 160;
 
@@ -136,7 +137,7 @@ export function sanitizeTextObject(value, {
   }
   if (value.type === 'polyline') {
     if (!Array.isArray(value.points)) return null;
-    out.points = value.points.slice(0, 200).map(point => {
+    out.points = value.points.slice(0, POLYLINE_POINT_LIMIT).map(point => {
       if (!Array.isArray(point) || point.length < 2) return null;
       const x = number(point[0], NaN), y = number(point[1], NaN);
       if (!Number.isFinite(x) || !Number.isFinite(y)) return null;

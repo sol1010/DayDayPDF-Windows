@@ -34,6 +34,11 @@
   }
   /*__ANFYPDF_ICON_MASKS__*/
   html, body { height: 100%; overflow: hidden; }
+  body, dialog, [popover] { user-select: none; }
+  :where(input, textarea, [contenteditable]:not([contenteditable="false"]), .pageWrap .textLayer) {
+    user-select: text;
+  }
+  :where(a[href], img):not([draggable="true"], .pageWrap *) { -webkit-user-drag: none; }
 
    
   ::-webkit-scrollbar { width: 7px; height: 7px; }

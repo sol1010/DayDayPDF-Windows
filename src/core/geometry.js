@@ -33,10 +33,25 @@ export function rotatePolylinePoints(points, width, height, degrees) {
   });
 }
 
-export function constrainPolylineVertex(points, index, point, closed = false) {
+export function constrainPolylineVertex(points, index, point, closed = false, width = 1, height = 1) {
   const anchorIndex = index > 0 ? index - 1 : closed ? points.length - 1 : 1;
   const anchor = points[anchorIndex];
-  return anchor ? [anchor[0], point[1]] : [...point];
+  if (!anchor) return [...point];
+  return Math.abs(point[0] - anchor[0]) * width >= Math.abs(point[1] - anchor[1]) * height
+    ? [point[0], anchor[1]] : [anchor[0], point[1]];
+}
+
+export function polylineClosingCorner(points) {
+  if (points.length < 3) return null;
+  const [first, next] = points, last = points.at(-1), previous = points.at(-2);
+  if (first[0] === last[0] || first[1] === last[1]) return null;
+  const horizontal = [first[0], last[1]], vertical = [last[0], first[1]];
+  const doublesBack = (a, b, c) =>
+    a[0] === b[0] && b[0] === c[0] && (a[1] - b[1]) * (c[1] - b[1]) > 0 ||
+    a[1] === b[1] && b[1] === c[1] && (a[0] - b[0]) * (c[0] - b[0]) > 0;
+  const overlaps = corner => doublesBack(previous, last, corner) || doublesBack(corner, first, next);
+  if (overlaps(horizontal) !== overlaps(vertical)) return overlaps(horizontal) ? vertical : horizontal;
+  return previous[1] === last[1] || (previous[0] !== last[0] && first[0] === next[0]) ? vertical : horizontal;
 }
 
 export function unrotFrac(dx, dy, totalRotation) {

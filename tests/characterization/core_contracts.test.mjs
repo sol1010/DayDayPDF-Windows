@@ -10,7 +10,7 @@ import { hexA, hexToRgbComponents, opOf } from '../../src/core/color.js';
 import {
   constrainPolylineVertex, cropSelectionRectFromPoints, cropToViewportPoints, normRotation, objRotation, pagePtToFrac, pageRectToDispRect,
   pdfPointBounds, pdfRectToViewport, regionPdfBounds, resizedCropGeometry, rotateScreenDelta, rotateScreenPoint, rotFrac, unrotFrac,
-  rotatePolylinePoints, tappedCropSelectionRect,
+  polylineClosingCorner, rotatePolylinePoints, tappedCropSelectionRect,
 } from '../../src/core/geometry.js';
 import { makeRenderKey, makeThumbKey } from '../../src/core/render-keys.js';
 import { parseRange } from '../../src/core/range.js';
@@ -291,7 +291,7 @@ test('multi-object scaling preserves relative geometry and shape deletion includ
   assert.equal(deletion.has(otherArrow), false);
 });
 
-test('polyline rotations use page pixels and Shift vertices keep the preceding vertical connection', () => {
+test('polyline rotation and Shift alignment use the displayed page dimensions', () => {
   const points = [[.2, .2], [.6, .2], [.6, .4]];
   const original = structuredClone(points);
   const rotated = rotatePolylinePoints(points, 200, 400, 90);
@@ -305,11 +305,24 @@ test('polyline rotations use page pixels and Shift vertices keep the preceding v
         distance(next[index - 1], next[index])) < 1e-8);
   }
   assert.deepEqual(rotatePolylinePoints([], 200, 400, 90), []);
-  assert.deepEqual(constrainPolylineVertex(points, 1, [.8, .7]), [.2, .7]);
+  assert.deepEqual(constrainPolylineVertex(points, 1, [.8, .7], false, 200, 400), [.2, .7]);
+  assert.deepEqual(constrainPolylineVertex(points, 1, [.8, .7], false, 400, 200), [.8, .2]);
+  assert.deepEqual(constrainPolylineVertex(points, 3, [.1, .5], false, 400, 200), [.1, .4]);
+  assert.deepEqual(constrainPolylineVertex(points, 3, [.55, .01], false, 400, 200), [.6, .01]);
   assert.deepEqual(constrainPolylineVertex(points, 0, [.8, .7]), [.6, .7]);
   assert.deepEqual(constrainPolylineVertex([[.1, .1], [.4, .2], [.9, .8]], 0, [.7, .5], true), [.9, .5]);
   assert.deepEqual(constrainPolylineVertex([], 0, [.8, .7]), [.8, .7]);
   assert.deepEqual(points, original, 'rotation and snapping must not mutate the drag snapshot');
+});
+
+test('Shift closes polylines along the axes without retracing the open ends', () => {
+  const points = [[.1, .2], [.7, .2], [.7, .8]];
+  assert.deepEqual(polylineClosingCorner(points), [.1, .8]);
+  assert.deepEqual(polylineClosingCorner([...points].reverse()), [.1, .8]);
+  assert.equal(polylineClosingCorner([...points, [.1, .8]]), null);
+  assert.equal(polylineClosingCorner([[.4, .2], [.4, .3], [.5, .2]]), null);
+  assert.equal(polylineClosingCorner(points.slice(0, 2)), null);
+  assert.equal(points.length, 3);
 });
 
 test('arrow rotation moves joints in page pixels while an attached start stays fixed', () => {

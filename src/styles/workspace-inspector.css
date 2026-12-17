@@ -45,7 +45,7 @@
 #workspaceInspector .wi-grid button { padding-inline:3px; gap:4px; }
 #workspaceInspector button span,#workspaceInspector .wi-filename strong { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 #workspaceInspector svg { width:17px; height:17px; stroke:currentColor; stroke-width:1.65; fill:none; stroke-linejoin:round; stroke-linecap:round; flex:none; }
-#workspaceInspector .wi-filename strong { font-weight:600; user-select:text; }
+#workspaceInspector .wi-filename strong { font-weight:600; }
 #workspaceInspector .wi-filename svg { color:var(--ws-accent); }
 #workspaceInspector .wi-heading button, #workspaceInspector .wi-remove {
   width:30px; height:30px; background:transparent; border-color:transparent; padding:0; flex:none; color:var(--ws-muted);
